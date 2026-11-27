@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from typing import Annotated, Any
 
 from fastapi import APIRouter, File, Form, Request, Response, UploadFile
@@ -219,6 +220,19 @@ async def download_blank_template() -> Response:
         content=xlsx_bytes,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={"Content-Disposition": 'attachment; filename="optiforge_blank_template.xlsx"'},
+    )
+
+
+@router.get("/templates/hard_cable_plant.xlsx")
+async def download_hard_cable_plant() -> Response:
+    """Download the 4-stage (180 ops, 14 lines, 100 setups, 3 BOM materials) Cable Plant stress-test XLSX."""
+    sample_path = (
+        Path(__file__).resolve().parent.parent.parent / "samples" / "hard_cable_plant.xlsx"
+    )
+    return Response(
+        content=sample_path.read_bytes(),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": 'attachment; filename="hard_cable_plant.xlsx"'},
     )
 
 

@@ -12,6 +12,7 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
 COPY app ./app
+COPY samples ./samples
 
 RUN mkdir -p /app/data && chown -R appuser:appgroup /app
 

@@ -239,9 +239,11 @@ def _evaluate_with_precedence(
     seq_next = [-1] * n_jobs
     in_deg = [0] * n_jobs
 
+    present_count = 0
     for m_idx in range(n_mach):
         seq = sequences[m_idx]
         for pos, j_idx in enumerate(seq):
+            present_count += 1
             if problem.job_proc_time[j_idx][m_idx] < 0.0:
                 return tuple(
                     MachineEval(
@@ -269,9 +271,12 @@ def _evaluate_with_precedence(
                 in_deg[j_idx] += 1
 
     for j_idx in range(n_jobs):
-        in_deg[j_idx] += len(problem.job_predecessors[j_idx])
+        if job_machine[j_idx] >= 0:
+            for p_idx in problem.job_predecessors[j_idx]:
+                if job_machine[p_idx] >= 0:
+                    in_deg[j_idx] += 1
 
-    q = deque(j for j in range(n_jobs) if in_deg[j] == 0)
+    q = deque(j for j in range(n_jobs) if job_machine[j] >= 0 and in_deg[j] == 0)
     job_start = [0.0] * n_jobs
     job_end = [0.0] * n_jobs
     job_setup_m = [0.0] * n_jobs
@@ -326,11 +331,12 @@ def _evaluate_with_precedence(
             if in_deg[nxt] == 0:
                 q.append(nxt)
         for succ in problem.job_successors[j_idx]:
-            in_deg[succ] -= 1
-            if in_deg[succ] == 0:
-                q.append(succ)
+            if job_machine[succ] >= 0:
+                in_deg[succ] -= 1
+                if in_deg[succ] == 0:
+                    q.append(succ)
 
-    if processed != n_jobs:
+    if processed != present_count:
         # Cycle between machine order and precedence DAG
         return tuple(
             MachineEval(

@@ -104,8 +104,22 @@ def _solve_atcs(problem: CompiledProblem) -> list[list[int]]:
     ready = {j for j in range(problem.num_jobs) if in_deg[j] == 0}
 
     while ready:
+        # Dispatch onto the machine with earliest availability among machines that have a ready job
         best_choice: tuple[float, int, int, float] | None = None
-        for m_idx in range(problem.num_machines):
+        eligible_machines = [
+            m_idx
+            for m_idx in range(problem.num_machines)
+            if any(problem.job_allowed_mask[j][m_idx] for j in ready)
+        ]
+        if not eligible_machines:
+            break
+        # Focus on machines closest to earliest availability (within 15m window)
+        min_mach_t = min(mach_cur_t[m] for m in eligible_machines)
+        candidate_machines = [
+            m for m in eligible_machines if mach_cur_t[m] <= min_mach_t + avg_p * 0.5
+        ]
+
+        for m_idx in candidate_machines:
             cur_t = mach_cur_t[m_idx]
             prev_fam = mach_prev_fam[m_idx]
             for j_idx in ready:
@@ -134,9 +148,9 @@ def _solve_atcs(problem: CompiledProblem) -> list[list[int]]:
                     * math.exp(-min(slack / (k1 * avg_p), 30.0))
                     * math.exp(-min(s_min / (k2 * avg_s), 30.0))
                 )
-                # Penalize starting much later than machine availability
-                wait_penalty = max(0.0, proc_start - cur_t) * 0.001
-                score = atcs_idx / (1.0 + wait_penalty)
+                # Penalize idle wait before this job can start (release/predecessor delay)
+                idle_gap = max(0.0, proc_start - cur_t)
+                score = atcs_idx / (1.0 + idle_gap / max(avg_p, 1.0))
                 if best_choice is None or score > best_choice[0]:
                     best_choice = (score, j_idx, m_idx, proc_start + proc_dur)
 

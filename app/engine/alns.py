@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import random
+import sys
 import time
 from collections.abc import Callable
 from concurrent.futures import ProcessPoolExecutor
@@ -243,7 +244,10 @@ def _repair_best_or_neural(
     neural_scores: list[float] | None,
 ) -> None:
     """Re-insert removed jobs using Best-Insertion, Family-Cluster, or Neural-Guided order."""
-    if mode == "neural" and neural_scores is not None:
+    if problem.has_precedence:
+        topo_rank = {j: idx for idx, j in enumerate(problem.topo_order)}
+        order = sorted(removed, key=lambda j: topo_rank[j])
+    elif mode == "neural" and neural_scores is not None:
         order = sorted(
             removed, key=lambda j: neural_scores[j] * rng.uniform(0.92, 1.08), reverse=True
         )
@@ -260,7 +264,11 @@ def _repair_best_or_neural(
         evaluate_machine_sequence(problem, m, sequences[m]) for m in range(problem.num_machines)
     ]
     cur_sol = evaluate_solution(problem, sequences, cached_machine_evals=m_evals)
-    max_pos = 18 if problem.num_jobs > 80 else 32
+    max_pos = (
+        10
+        if (problem.has_precedence and problem.num_jobs > 80)
+        else (18 if problem.num_jobs > 80 else 32)
+    )
 
     for j_idx in order:
         best_cost = float("inf")
@@ -317,8 +325,16 @@ def _repair_regret_2(
         chosen_me: MachineEval | None = None
         max_regret = -float("inf")
 
-        # For very large removal sets, evaluate a subset slice for O(1) bounded step latency
-        eval_pool = remaining if len(remaining) <= 18 else rng.sample(remaining, 18)
+        # For precedence DAGs, only consider jobs whose predecessors are already placed
+        if problem.has_precedence:
+            rem_set = set(remaining)
+            unlocked = [
+                j for j in remaining if all(p not in rem_set for p in problem.job_predecessors[j])
+            ]
+            pool_src = unlocked or remaining
+        else:
+            pool_src = remaining
+        eval_pool = pool_src if len(pool_src) <= 18 else rng.sample(pool_src, 18)
 
         for j_idx in eval_pool:
             best1 = float("inf")
@@ -373,9 +389,16 @@ def _single_worker_alns(
     deadline = t_start + max(time_limit_sec, 0.15)
     rng = random.Random(seed)
 
-    # Construct starting solution
-    if init_method == SolverMethod.NEURO_ALNS and neural_priorities is not None:
-        init_seq = solve_baseline(problem, init_method, custom_priorities=neural_priorities)
+    # Construct strong starting solution: evaluate best dispatching candidate if ALNS/Neuro-ALNS
+    candidates: list[list[list[int]]] = []
+    if init_method in (SolverMethod.ALNS, SolverMethod.NEURO_ALNS):
+        for b_m in (SolverMethod.ATCS, SolverMethod.EDD, SolverMethod.WSPT, SolverMethod.MIN_SETUP):
+            candidates.append(solve_baseline(problem, b_m))
+        if init_method == SolverMethod.NEURO_ALNS and neural_priorities is not None:
+            candidates.append(
+                solve_baseline(problem, init_method, custom_priorities=neural_priorities)
+            )
+        init_seq = min(candidates, key=lambda s: evaluate_solution(problem, s).total_cost)
     else:
         init_seq = solve_baseline(problem, init_method)
     cur_seq = quick_local_polish(problem, init_seq)
@@ -441,9 +464,10 @@ def _single_worker_alns(
         d_uses[d_idx] += 1
         r_uses[r_idx] += 1
 
-        # Removal size scales adaptively between 10% and 35% of jobs (bounded [2, 22])
+        # Removal size scales adaptively (tighter on precedence DAGs for high throughput)
         min_k = min(2, problem.num_jobs)
-        max_k = min(max(min_k + 1, int(problem.num_jobs * 0.32)), 22)
+        max_cap = 8 if problem.has_precedence else 22
+        max_k = min(max(min_k + 1, int(problem.num_jobs * 0.32)), max_cap)
         k_remove = rng.randint(min_k, max(min_k, max_k))
 
         cand_seq = [list(s) for s in cur_seq]
@@ -650,8 +674,9 @@ def run_optimization(
     effective_prios = neural_priorities if method == SolverMethod.NEURO_ALNS else None
     effective_risks = neural_risks if method == SolverMethod.NEURO_ALNS else None
 
-    # Use multi-core ProcessPoolExecutor when workers > 1 and budget justifies process spawn
-    use_parallel = workers > 1 and time_limit_sec >= 0.7 and problem.num_jobs >= 8
+    # Use multi-core ProcessPoolExecutor when workers > 1, budget justifies spawn, and __main__ is file-backed
+    main_has_file = bool(getattr(sys.modules.get("__main__"), "__file__", None))
+    use_parallel = workers > 1 and time_limit_sec >= 0.7 and problem.num_jobs >= 8 and main_has_file
     if not use_parallel:
         return _single_worker_alns(
             problem,
