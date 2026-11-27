@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import hmac
 import json
 import time
 from pathlib import Path
 from typing import Annotated, Any
 
-from fastapi import APIRouter, File, Form, Request, Response, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, Response, UploadFile
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
@@ -41,6 +42,11 @@ from app.io.spreadsheets import (
 )
 from app.olap.multicube import build_multicube_bundle
 from app.storage.repository import OptiForgeRepository
+from app.universal.cascade import (
+    compare_universal_scenarios,
+    default_ibp_links,
+    run_ibp_cascade,
+)
 from app.universal.copilot import (
     analyze_with_copilot,
     build_executive_cockpit,
@@ -55,6 +61,10 @@ from app.universal.models import (
     CopilotBuildRequest,
     CopilotMemoResponse,
     ExecutiveCockpitResponse,
+    IBPCascadeRequest,
+    IBPCascadeResponse,
+    IBPLinkRule,
+    ScenarioCompareResponse,
     UniversalModel,
     UniversalModelSummary,
     UniversalScenarioRecord,
@@ -62,7 +72,25 @@ from app.universal.models import (
 )
 from app.universal.solver import list_universal_templates, solve_universal_model
 
-router = APIRouter(prefix="/api", tags=["optiforge"])
+
+async def _verify_api_token(request: Request) -> None:
+    """Enforce Bearer token auth on all API routes (except health) when OPTIFORGE_API_TOKEN is set."""
+    if request.url.path.endswith("/api/health"):
+        return
+    token = request.app.state.settings.api_token
+    if not token:
+        return
+    auth_hdr = request.headers.get("Authorization", "")
+    supplied = auth_hdr[7:].strip() if auth_hdr.lower().startswith("bearer ") else ""
+    if not supplied or not hmac.compare_digest(supplied, token):
+        raise HTTPException(status_code=401, detail="Требуется действительный API-токен (Bearer)")
+
+
+router = APIRouter(
+    prefix="/api",
+    tags=["optiforge"],
+    dependencies=[Depends(_verify_api_token)],
+)
 
 
 class NeuralTrainRequest(BaseModel):
@@ -568,9 +596,17 @@ class SqlConnectorRequest(BaseModel):
 
 
 @router.post("/integrations/sql/preview")
-async def sql_preview(req: SqlConnectorRequest) -> dict[str, Any]:
+async def sql_preview(req: SqlConnectorRequest, request: Request) -> dict[str, Any]:
     """Preview columns and first rows from a read-only PostgreSQL/SQLite query."""
-    res = await fetch_sql_table(engine=req.engine, dsn=req.dsn, query=req.query, limit=25)
+    settings, _, _, _ = _deps(request)
+    sqlite_root = settings.allowed_sqlite_dir or (settings.data_dir if settings.api_token else None)
+    res = await fetch_sql_table(
+        engine=req.engine,
+        dsn=req.dsn,
+        query=req.query,
+        limit=25,
+        allowed_sqlite_root=sqlite_root,
+    )
     return {
         "columns": res["columns"],
         "preview_rows": res["rows"][:10],
@@ -581,10 +617,16 @@ async def sql_preview(req: SqlConnectorRequest) -> dict[str, Any]:
 @router.post("/integrations/sql/import")
 async def sql_import(req: SqlConnectorRequest, request: Request) -> ProblemDataset:
     """Import rows from PostgreSQL/SQLite into OptiForge and record script audit log."""
-    _, repo, _, _ = _deps(request)
+    settings, repo, _, _ = _deps(request)
+    sqlite_root = settings.allowed_sqlite_dir or (settings.data_dir if settings.api_token else None)
     t0 = time.monotonic()
     try:
-        res = await fetch_sql_table(engine=req.engine, dsn=req.dsn, query=req.query)
+        res = await fetch_sql_table(
+            engine=req.engine,
+            dsn=req.dsn,
+            query=req.query,
+            allowed_sqlite_root=sqlite_root,
+        )
         ds, row_errors = rows_dicts_to_problem_dataset(
             raw_rows=res["rows"],
             dataset_name=req.dataset_name,
@@ -840,9 +882,14 @@ async def import_universal_xlsx(
     file: Annotated[UploadFile, File(...)],
 ) -> UniversalModel:
     """Parse an uploaded .xlsx workbook into a validated UniversalModel."""
-    _, repo, _, _ = _deps(request)
+    settings, repo, _, _ = _deps(request)
     t0 = time.monotonic()
     raw = await file.read()
+    if len(raw) > settings.max_upload_bytes:
+        raise OptiForgeError(
+            "Файл превышает лимит 10 МБ",
+            details={"size": len(raw), "limit": settings.max_upload_bytes},
+        )
     model = import_universal_model_xlsx(raw)
     repo.record_script_log(
         script_code="IMP_UNIV_XLSX",
@@ -854,6 +901,52 @@ async def import_universal_xlsx(
         summary=f"Импортировано: {len(model.variables)} перем., {len(model.constraints)} правил",
     )
     return model
+
+
+@router.get("/universal/models/{model_id}/compare")
+async def compare_saved_universal_scenarios(
+    model_id: str,
+    scenario_a: str,
+    scenario_b: str,
+    request: Request,
+) -> ScenarioCompareResponse:
+    """Compare two scenario snapshots (Fact vs Plan vs Stress) variable by variable."""
+    _, repo, _, _ = _deps(request)
+    return compare_universal_scenarios(repo, model_id, scenario_a, scenario_b)
+
+
+# --- Cross-Domain Enterprise IBP Cascade ---
+
+
+@router.get("/ibp/links")
+async def get_default_ibp_links() -> list[IBPLinkRule]:
+    """Return standard causal links across Sales, Fleet, Logistics, HR & FP&A."""
+    return default_ibp_links()
+
+
+@router.post("/ibp/cascade/run")
+async def execute_ibp_cascade(
+    req: IBPCascadeRequest,
+    request: Request,
+) -> IBPCascadeResponse:
+    """Run an end-to-end holding cascade: Sales -> Fleet, Logistics, HR -> FP&A."""
+    _, repo, _, _ = _deps(request)
+    res = run_ibp_cascade(req, repo)
+    repo.record_script_log(
+        script_code="IBP_CASCADE",
+        script_name=f"Сквозной IBP-каскад ({req.scenario_label}, x{req.sales_demand_multiplier:.2f})",
+        category="calc",
+        status="OK" if res.is_all_feasible else "ERROR",
+        duration_sec=res.total_runtime_sec,
+        rows_processed=len(res.steps),
+        summary=f"EBITDA контура: {res.consolidated_ebitda_est:,.2f} млн ₽ | Согласован={res.is_all_feasible}",
+        errors=(
+            [{"source_name": "IBPCascade", "message": res.executive_verdict}]
+            if not res.is_all_feasible
+            else []
+        ),
+    )
+    return res
 
 
 # --- Executive Cockpit & Hybrid AI Copilot ---
@@ -869,16 +962,16 @@ async def get_executive_cockpit(request: Request) -> ExecutiveCockpitResponse:
 @router.post("/copilot/analyze")
 async def copilot_analyze(req: CopilotAnalyzeRequest, request: Request) -> CopilotMemoResponse:
     """Generate C-level analytical memo from math outputs (Autonomous or External LLM)."""
-    _, repo, _, _ = _deps(request)
-    return analyze_with_copilot(req, repo)
+    settings, repo, _, _ = _deps(request)
+    return analyze_with_copilot(req, repo, allow_private_urls=settings.allow_private_urls)
 
 
 @router.post("/copilot/build-model")
 async def copilot_build_model(req: CopilotBuildRequest, request: Request) -> dict[str, Any]:
     """Construct a runnable UniversalModel from natural text description."""
-    _, repo, _, _ = _deps(request)
+    settings, repo, _, _ = _deps(request)
     t0 = time.monotonic()
-    model, mode = build_model_from_prompt(req)
+    model, mode = build_model_from_prompt(req, allow_private_urls=settings.allow_private_urls)
     res = solve_universal_model(model)
     repo.record_script_log(
         script_code="AI_BUILD_MODEL",

@@ -54,9 +54,27 @@ def extract_dimensions(
             "initial_stock": mat.initial_stock,
             "replenishment_min": mat.replenishment_min,
             "replenishment_qty": mat.replenishment_qty,
+            "shelf_life_min": mat.shelf_life_min,
+            "spoilage_cost_per_unit": mat.spoilage_cost_per_unit,
+            "max_storage_capacity": mat.max_storage_capacity,
+            "holding_cost_per_unit_hr": mat.holding_cost_per_unit_hr,
             "consuming_jobs": sum(1 for j in dataset.jobs if j.material_id == mat.id),
         }
         for mat in dataset.materials
+    ]
+
+    dim_suppliers = [
+        {
+            "id": sup.id,
+            "name": sup.name,
+            "material_id": sup.material_id,
+            "unit_price": sup.unit_price,
+            "min_order_qty": sup.min_order_qty,
+            "max_order_qty": sup.max_order_qty,
+            "lead_time_min": sup.lead_time_min,
+            "fixed_delivery_cost": sup.fixed_delivery_cost,
+        }
+        for sup in dataset.suppliers
     ]
 
     dim_versions = [
@@ -88,6 +106,11 @@ def extract_dimensions(
             "title": "Справочник сырья и поставок (BOM)",
             "count": len(dim_materials),
             "items": dim_materials,
+        },
+        "DIM_SUPPLIERS": {
+            "title": "Справочник поставщиков (HiGHS MILP)",
+            "count": len(dim_suppliers),
+            "items": dim_suppliers,
         },
         "DIM_SKU": {
             "title": "Справочник заказов и тех. операций",

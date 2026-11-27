@@ -107,8 +107,15 @@ def execute_optimization_sync(
     )
     procurement_plan, proc_cost = solve_optimal_procurement(dataset, operations)
     if procurement_plan:
-        kpis = kpis.model_copy(update={"procurement_cost": proc_cost})
-    validation = validate_schedule(dataset, operations)
+        # Closed-loop re-evaluation: eliminate covered material shortages & include holding/procurement costs
+        kpis, machine_summaries, operations = build_detailed_schedule(
+            compiled,
+            run_out.best_sequences,
+            risk_by_job=risk_map,
+            procurement_plan=procurement_plan,
+            procurement_cost=proc_cost,
+        )
+    validation = validate_schedule(dataset, operations, procurement_plan=procurement_plan)
     total_runtime = round(time.monotonic() - t0, 3)
 
     improvement_pct = (

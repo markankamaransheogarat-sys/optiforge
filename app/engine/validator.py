@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import defaultdict, deque
 
 from app.domain.models import (
     ProblemDataset,
+    ProcurementOrder,
     ScheduledOperation,
     ValidationIssue,
     ValidationReport,
@@ -15,6 +16,7 @@ from app.domain.models import (
 def validate_schedule(
     dataset: ProblemDataset,
     operations: list[ScheduledOperation],
+    procurement_plan: list[ProcurementOrder] | None = None,
 ) -> ValidationReport:
     """Independently verify every hard constraint without trusting solver internals."""
     issues: list[ValidationIssue] = []
@@ -196,34 +198,90 @@ def validate_schedule(
                     )
                 )
 
-    # 3. Material stock balance check across time
+    # 3. Material stock balance, FIFO spoilage & warehouse capacity check across time
     if material_map:
-        events: list[tuple[float, str, float, str | None]] = []
+        by_mat_events: dict[str, list[tuple[float, float, str | None]]] = defaultdict(list)
         for mat in material_map.values():
             if mat.replenishment_min is not None and mat.replenishment_qty > 0:
-                events.append((mat.replenishment_min, mat.id, mat.replenishment_qty, None))
+                by_mat_events[mat.id].append((mat.replenishment_min, mat.replenishment_qty, None))
+        for order in procurement_plan or []:
+            if order.quantity > 0:
+                by_mat_events[order.material_id].append((order.delivery_min, order.quantity, None))
         for op in operations:
             if op.material_id and op.material_qty > 0:
-                events.append((op.start_min, op.material_id, -op.material_qty, op.job_id))
-        events.sort(key=lambda ev: (ev[0], -ev[2]))
-        stocks = {mid: mat.initial_stock for mid, mat in material_map.items()}
-        for t_min, mat_id, delta, j_id in events:
-            if mat_id not in stocks:
-                continue
-            stocks[mat_id] += delta
-            if stocks[mat_id] < -1e-6:
-                issues.append(
-                    ValidationIssue(
-                        severity="warning",
-                        constraint="material_stockout",
-                        message=(
-                            f"Material '{mat_id}' short by {-stocks[mat_id]:.2f} units at "
-                            f"t={t_min:.1f} min (job '{j_id}')"
-                        ),
-                        job_id=j_id,
+                by_mat_events[op.material_id].append((op.start_min, -op.material_qty, op.job_id))
+
+        for mat_id, mat in material_map.items():
+            shelf = (
+                mat.shelf_life_min
+                if mat.shelf_life_min and mat.shelf_life_min > 0
+                else float("inf")
+            )
+            cap = (
+                mat.max_storage_capacity
+                if mat.max_storage_capacity and mat.max_storage_capacity > 0
+                else float("inf")
+            )
+            batches: deque[list[float]] = deque()
+            if mat.initial_stock > 0:
+                batches.append([shelf, mat.initial_stock])
+                if mat.initial_stock > cap:
+                    issues.append(
+                        ValidationIssue(
+                            severity="warning",
+                            constraint="storage_overflow",
+                            message=(
+                                f"Начальный запас '{mat_id}' ({mat.initial_stock:.1f}) превышает вместимость склада ({cap:.1f})"
+                            ),
+                        )
                     )
-                )
-                stocks[mat_id] = 0.0
+
+            m_ev = sorted(by_mat_events.get(mat_id, []), key=lambda ev: (ev[0], -ev[1]))
+            for t_min, delta, j_id in m_ev:
+                # Expire FIFO batches past shelf life
+                while batches and batches[0][0] <= t_min + 1e-6:
+                    _, expired_q = batches.popleft()
+                    if expired_q > 1e-6:
+                        issues.append(
+                            ValidationIssue(
+                                severity="warning",
+                                constraint="material_spoilage",
+                                message=f"Истёк срок годности {expired_q:.1f} ед. сырья '{mat_id}' на {t_min:.1f}м",
+                            )
+                        )
+                if delta > 0:
+                    batches.append([t_min + shelf if shelf < float("inf") else float("inf"), delta])
+                    cur_stock = sum(b[1] for b in batches)
+                    if cur_stock > cap + 1e-6:
+                        issues.append(
+                            ValidationIssue(
+                                severity="warning",
+                                constraint="storage_overflow",
+                                message=(
+                                    f"Переполнение склада '{mat_id}': {cur_stock:.1f} > макс. {cap:.1f} на {t_min:.1f}м"
+                                ),
+                            )
+                        )
+                else:
+                    need = -delta
+                    while need > 1e-9 and batches:
+                        take = min(need, batches[0][1])
+                        batches[0][1] -= take
+                        need -= take
+                        if batches[0][1] <= 1e-9:
+                            batches.popleft()
+                    if need > 1e-6:
+                        issues.append(
+                            ValidationIssue(
+                                severity="warning",
+                                constraint="material_stockout",
+                                message=(
+                                    f"Material '{mat_id}' short by {need:.2f} units at "
+                                    f"t={t_min:.1f} min (job '{j_id}')"
+                                ),
+                                job_id=j_id,
+                            )
+                        )
 
     has_errors = any(issue.severity == "error" for issue in issues)
     return ValidationReport(

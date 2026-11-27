@@ -9,6 +9,7 @@ import urllib.request
 from datetime import UTC, datetime
 
 from app.domain.models import OptimizationResult
+from app.integrations.connectors import validate_http_url
 from app.storage.repository import OptiForgeRepository
 from app.universal.models import (
     CopilotAnalyzeRequest,
@@ -35,13 +36,20 @@ DOMAIN_LABELS: dict[str, str] = {
 }
 
 
-def _call_openai_compat(cfg: LLMConfig, system_prompt: str, user_prompt: str) -> str | None:
+def _call_openai_compat(
+    cfg: LLMConfig,
+    system_prompt: str,
+    user_prompt: str,
+    *,
+    allow_private: bool = False,
+) -> str | None:
     """Call OpenAI-compatible or local Ollama /chat/completions endpoint cleanly."""
     if not cfg.enabled or not cfg.base_url.strip():
         return None
     url = cfg.base_url.rstrip("/")
     if not url.endswith("/chat/completions"):
         url = f"{url}/chat/completions"
+    safe_url = validate_http_url(url, allow_private=allow_private)
 
     payload = {
         "model": cfg.model_name or "gpt-4o-mini",
@@ -56,7 +64,7 @@ def _call_openai_compat(cfg: LLMConfig, system_prompt: str, user_prompt: str) ->
         headers["Authorization"] = f"Bearer {cfg.api_key.strip()}"
 
     req = urllib.request.Request(
-        url,
+        safe_url,
         data=json.dumps(payload).encode("utf-8"),
         headers=headers,
         method="POST",
@@ -255,6 +263,8 @@ def build_executive_cockpit(repo: OptiForgeRepository) -> ExecutiveCockpitRespon
 def analyze_with_copilot(
     req: CopilotAnalyzeRequest,
     repo: OptiForgeRepository,
+    *,
+    allow_private_urls: bool = False,
 ) -> CopilotMemoResponse:
     """Produce a C-level diagnostic memo from math results via Hybrid AI + optional LLM."""
     res: UniversalSolveResult | None = req.solve_result
@@ -350,7 +360,9 @@ def analyze_with_copilot(
             f"Действия: {'; '.join(actions)}\n"
             f"Риски: {'; '.join(risks)}"
         )
-        llm_txt = _call_openai_compat(req.llm_config, sys_p, usr_p)
+        llm_txt = _call_openai_compat(
+            req.llm_config, sys_p, usr_p, allow_private=allow_private_urls
+        )
         if llm_txt:
             return CopilotMemoResponse(
                 mode="external_llm",
@@ -376,7 +388,11 @@ def analyze_with_copilot(
     )
 
 
-def build_model_from_prompt(req: CopilotBuildRequest) -> tuple[UniversalModel, str]:
+def build_model_from_prompt(
+    req: CopilotBuildRequest,
+    *,
+    allow_private_urls: bool = False,
+) -> tuple[UniversalModel, str]:
     """Build a runnable UniversalModel from Russian natural text (External LLM or Autonomous Parser)."""
     if req.llm_config and req.llm_config.enabled:
         sys_p = (
@@ -385,7 +401,9 @@ def build_model_from_prompt(req: CopilotBuildRequest) -> tuple[UniversalModel, s
             "sense (maximize|minimize), variables ([{id, name, var_type: continuous|integer|binary, unit, lower_bound, upper_bound, obj_coeff, quad_coeff}]), "
             "constraints ([{id, name, operator: <=|>=|==, rhs, unit, coefficients: {var_id: float}}]). Без markdown-обёрток."
         )
-        raw = _call_openai_compat(req.llm_config, sys_p, req.prompt)
+        raw = _call_openai_compat(
+            req.llm_config, sys_p, req.prompt, allow_private=allow_private_urls
+        )
         if raw:
             cleaned = re.sub(r"^```(?:json)?|```$", "", raw.strip(), flags=re.MULTILINE).strip()
             try:

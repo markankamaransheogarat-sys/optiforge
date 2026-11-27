@@ -219,7 +219,7 @@
     <!-- Основная рабочая область (меняется по нижним вкладкам рабочей книги) -->
     <main class="workspace">
       <!-- ЛИСТ 0: КАБИНЕТ ДИРЕКТОРА (СВОДКА ПО ВСЕМ ОТРАСЛЯМ И ИИ-КОПИЛОТ) -->
-      <section id="sheet-cockpit" class="sheet-panel">
+      <section id="sheet-cockpit" class="sheet-panel active">
         <div class="card">
           <div class="card-head">
             <div>
@@ -368,10 +368,81 @@
             </div>
           </div>
         </div>
+
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h3>
+                Сквозной IBP-каскад компании (Продажи → Вагоны → Склад →
+                Персонал HR → БДДС FP&amp;A)
+              </h3>
+              <p class="card-sub">
+                Единый граф: изменение спроса автоматически пересчитывает
+                загрузку транспорта, закупок, смен персонала и кассовый план
+                компании
+              </p>
+            </div>
+            <div
+              style="
+                display: flex;
+                gap: 8px;
+                align-items: center;
+                flex-wrap: wrap;
+              "
+            >
+              <label for="cascade-mult" class="muted" style="font-weight: 600"
+                >Рычаг спроса:</label
+              >
+              <select id="cascade-mult" class="ctrl-select small">
+                <option value="0.75">0.75x (Кризис -25%)</option>
+                <option value="0.90">0.90x (Спад -10%)</option>
+                <option value="1.00" selected>1.00x (Базовый план)</option>
+                <option value="1.15">1.15x (Рост +15%)</option>
+                <option value="1.35">1.35x (Агрессивный рост +35%)</option>
+              </select>
+              <button id="btn-run-cascade" class="btn btn-primary small">
+                ▶ Запустить сквозной пересчёт компании
+              </button>
+            </div>
+          </div>
+          <div id="cascade-result-box" class="hidden">
+            <div
+              style="
+                display: flex;
+                gap: 12px;
+                align-items: center;
+                margin-bottom: 8px;
+                flex-wrap: wrap;
+              "
+            >
+              <span id="cascade-status-tag" class="tag tag-ok mono">—</span>
+              <span class="mono"
+                ><strong>Оценка конс. эффекта (EBITDA контура):</strong>
+                <span id="cascade-ebitda">—</span> млн ₽</span
+              >
+              <span id="cascade-verdict" class="muted" style="flex: 1"></span>
+            </div>
+            <div class="table-wrap" style="max-height: 240px">
+              <table class="grid-table">
+                <thead>
+                  <tr>
+                    <th>Шаг</th>
+                    <th>Контур</th>
+                    <th>Переданные межмодельные связи</th>
+                    <th>Статус</th>
+                    <th>Цель / Драйвер</th>
+                    <th>Узкое горлышко</th>
+                  </tr>
+                </thead>
+                <tbody id="cascade-steps-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
       </section>
 
       <!-- ЛИСТ 1: ГЛАВНАЯ И БЛОК-СХЕМА -->
-      <section id="sheet-home" class="sheet-panel active">
+      <section id="sheet-home" class="sheet-panel">
         <section class="kpi-strip">
           <div class="kpi-box accent">
             <div class="kpi-lbl">Итоговые издержки</div>
@@ -1257,11 +1328,32 @@
             </div>
           </div>
           <div id="univ-scenarios-wrap" class="hidden" style="margin-top: 12px">
-            <strong style="display: block; margin-bottom: 6px"
-              >Сравнение сохранённых сценариев модели (Факт / План /
-              Стресс)</strong
+            <div
+              style="
+                display: flex;
+                justify-content: space-between;
+                align-items: center;
+                gap: 8px;
+                flex-wrap: wrap;
+                margin-bottom: 6px;
+              "
             >
-            <div class="table-wrap" style="max-height: 180px">
+              <strong
+                >Сохранённые сценарии модели (Факт / План / Стресс)</strong
+              >
+              <div style="display: flex; gap: 6px; align-items: center">
+                <select id="univ-cmp-a" class="ctrl-select small"></select>
+                <span class="muted">vs</span>
+                <select id="univ-cmp-b" class="ctrl-select small"></select>
+                <button id="btn-univ-compare" class="btn btn-outline small">
+                  Сравнить Δ
+                </button>
+              </div>
+            </div>
+            <div
+              class="table-wrap"
+              style="max-height: 160px; margin-bottom: 8px"
+            >
               <table class="grid-table">
                 <thead>
                   <tr>
@@ -1276,6 +1368,24 @@
                 <tbody id="univ-scenarios-tbody"></tbody>
               </table>
             </div>
+            <div
+              id="univ-compare-wrap"
+              class="table-wrap hidden"
+              style="max-height: 180px"
+            >
+              <table class="grid-table">
+                <thead>
+                  <tr>
+                    <th>Переменная</th>
+                    <th id="univ-cmp-hdr-a">Сценарий А</th>
+                    <th id="univ-cmp-hdr-b">Сценарий Б</th>
+                    <th>Дельта (Δ)</th>
+                    <th>Δ %</th>
+                  </tr>
+                </thead>
+                <tbody id="univ-compare-tbody"></tbody>
+              </table>
+            </div>
           </div>
         </div>
       </section>
@@ -1283,10 +1393,10 @@
 
     <!-- Нижняя панель листов рабочей книги (как в Optimacros / Excel) -->
     <footer class="workbook-tabs">
-      <button class="wb-tab" data-sheet="cockpit">★ Кабинет директора</button>
-      <button class="wb-tab active" data-sheet="home">
-        Главная и Блок-схема
+      <button class="wb-tab active" data-sheet="cockpit">
+        ★ Кабинет директора
       </button>
+      <button class="wb-tab" data-sheet="home">Главная и Блок-схема</button>
       <button class="wb-tab" data-sheet="d01">
         D01.01 Импорт/экспорт и логи
       </button>

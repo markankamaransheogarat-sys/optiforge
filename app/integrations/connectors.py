@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ipaddress
 import re
+import socket
 import sqlite3
 from pathlib import Path
 from typing import Any
@@ -21,7 +22,7 @@ from app.io.spreadsheets import (
 )
 
 _FORBIDDEN_SQL = re.compile(
-    r"\b(INSERT|UPDATE|DELETE|DROP|ALTER|TRUNCATE|CREATE|REPLACE|ATTACH|PRAGMA|GRANT|REVOKE|EXEC)\b",
+    r"\b(INSERT|UPDATE|DELETE|DROP|ALTER|TRUNCATE|CREATE|REPLACE|ATTACH|PRAGMA|GRANT|REVOKE|EXEC|LOAD_EXTENSION|RANDOMBLOB|ZEROBLOB|RECURSIVE)\b",
     re.IGNORECASE,
 )
 
@@ -47,14 +48,33 @@ async def fetch_sql_table(
     dsn: str,
     query: str,
     limit: int = 2000,
+    allowed_sqlite_root: Path | None = None,
 ) -> dict[str, Any]:
     """Execute a read-only SQL query against PostgreSQL or SQLite and return tabular rows."""
     safe_sql = validate_readonly_sql(query)
     eng = engine.strip().lower()
 
     if eng == "sqlite":
-        db_path = Path(dsn.strip())
-        if not db_path.exists():
+        db_path = Path(dsn.strip()).resolve()
+        # Reject system/credential directories unconditionally
+        for blocked_prefix in (
+            "/etc",
+            "/proc",
+            "/sys",
+            "/dev",
+            "/boot",
+            "/root/.ssh",
+            "/root/.gnupg",
+        ):
+            if db_path.is_relative_to(Path(blocked_prefix)):
+                raise SchemaImportError("Доступ к системным директориям запрещён")
+        if allowed_sqlite_root is not None:
+            root_resolved = allowed_sqlite_root.resolve()
+            if not db_path.is_relative_to(root_resolved):
+                raise SchemaImportError(
+                    f"Доступ к SQLite разрешён только внутри директории {root_resolved}"
+                )
+        if not db_path.exists() or not db_path.is_file():
             raise OptiForgeError(f"Файл SQLite не найден: {db_path}")
         conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=10.0)
         try:
@@ -91,22 +111,47 @@ async def fetch_sql_table(
     raise SchemaImportError(f"Неподдерживаемый SQL-движок '{engine}'. Доступны: sqlite, postgresql")
 
 
-def _validate_http_url(url: str) -> str:
+def _is_forbidden_ip(ip: ipaddress._BaseAddress, *, allow_private: bool) -> bool:
+    """Reject link-local cloud metadata always, and private/loopback unless explicitly allowed."""
+    if ip.is_link_local or ip.is_multicast or ip.is_unspecified:
+        return True
+    return bool(not allow_private and (ip.is_private or ip.is_loopback or ip.is_reserved))
+
+
+def validate_http_url(url: str, *, allow_private: bool = False) -> str:
+    """Validate HTTP/HTTPS URL against SSRF and DNS rebinding attacks."""
     parsed = urlparse(url.strip())
     if parsed.scheme not in ("http", "https") or not parsed.netloc:
         raise SchemaImportError("Укажите корректный HTTP/HTTPS URL источника данных")
     host = (parsed.hostname or "").lower()
-    if host in ("localhost", "127.0.0.1", "::1", "169.254.169.254"):
-        raise SchemaImportError(
-            "Обращение к локальным/служебным адресам из веб-коннектора запрещено"
-        )
+    if host in ("169.254.169.254", "metadata.google.internal"):
+        raise SchemaImportError("Обращение к служебным адресам облака запрещено")
+    if not allow_private and host in ("localhost", "127.0.0.1", "::1", "0.0.0.0"):
+        raise SchemaImportError("Обращение к локальным адресам запрещено")
     try:
         ip = ipaddress.ip_address(host)
-        if ip.is_private or ip.is_loopback or ip.is_link_local:
-            raise SchemaImportError("Обращение к приватным IP-подсетям запрещено")
+        if _is_forbidden_ip(ip, allow_private=allow_private):
+            raise SchemaImportError("Обращение к приватным/служебным IP запрещено")
     except ValueError:
-        pass  # domain name
+        # Resolve DNS to guard against DNS rebinding to internal IPs
+        try:
+            infos = socket.getaddrinfo(
+                host, parsed.port or (443 if parsed.scheme == "https" else 80)
+            )
+            for info in infos:
+                addr_str = str(info[4][0]).split("%", 1)[0]
+                resolved_ip = ipaddress.ip_address(addr_str)
+                if _is_forbidden_ip(resolved_ip, allow_private=allow_private):
+                    raise SchemaImportError(
+                        "Домен резолвится во внутреннюю/приватную сеть (SSRF заблокирован)"
+                    )
+        except socket.gaierror:
+            pass  # Offline/mock or unresolvable host will fail cleanly during client request
     return url.strip()
+
+
+def _validate_http_url(url: str) -> str:
+    return validate_http_url(url, allow_private=False)
 
 
 async def fetch_http_json_table(

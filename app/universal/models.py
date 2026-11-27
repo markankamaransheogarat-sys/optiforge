@@ -213,3 +213,77 @@ class CopilotMemoResponse(BaseModel):
     action_plan: list[str]
     risk_alerts: list[str]
     narrative: str
+
+
+class IBPLinkRule(BaseModel):
+    """Cross-domain causal driver link between two business models."""
+
+    id: str = Field(..., min_length=1, max_length=64)
+    name: str = Field(..., min_length=1, max_length=160)
+    source_domain: DomainCategory
+    source_metric: str = Field(default="sum_vars", max_length=80)
+    target_domain: DomainCategory
+    target_constraint_id: str = Field(..., min_length=1, max_length=80)
+    multiplier: float = 1.0
+    offset: float = 0.0
+
+
+class IBPCascadeRequest(BaseModel):
+    """Run an integrated end-to-end enterprise cascade simulation across domains."""
+
+    scenario_label: str = Field(default="Сквозной план компании", max_length=80)
+    sales_demand_multiplier: float = Field(default=1.0, ge=0.3, le=2.5)
+    links: list[IBPLinkRule] | None = None
+
+
+class IBPCascadeStepResult(BaseModel):
+    """Single domain node output inside the cross-model IBP cascade."""
+
+    step_order: int
+    domain_category: str
+    title: str
+    status: str
+    solver_engine: str
+    objective_value: float
+    total_volume: float
+    key_driver_summary: str
+    applied_links: list[str]
+    bottleneck_note: str
+
+
+class IBPCascadeResponse(BaseModel):
+    """Consolidated holding-wide optimization cascade across Sales, Fleet, Logistics, HR & FP&A."""
+
+    scenario_label: str
+    sales_demand_multiplier: float
+    total_runtime_sec: float
+    is_all_feasible: bool
+    consolidated_ebitda_est: float
+    steps: list[IBPCascadeStepResult]
+    links_used: list[IBPLinkRule]
+    executive_verdict: str
+
+
+class ScenarioDeltaVar(BaseModel):
+    """Variable-level delta comparison between two saved scenario runs."""
+
+    var_id: str
+    name: str
+    unit: str
+    val_a: float
+    val_b: float
+    delta: float
+    delta_pct: float | None = None
+
+
+class ScenarioCompareResponse(BaseModel):
+    """Side-by-side comparison of two scenario snapshots for a universal model."""
+
+    model_id: str
+    model_name: str
+    version_a: str
+    version_b: str
+    objective_a: float
+    objective_b: float
+    objective_delta: float
+    variables_delta: list[ScenarioDeltaVar]

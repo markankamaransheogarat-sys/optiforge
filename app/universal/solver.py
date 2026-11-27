@@ -132,11 +132,59 @@ def solve_universal_model(model: UniversalModel) -> UniversalSolveResult:
             status = "INFEASIBLE"
         else:
             x_sol = res.x
+            # Compute LP-relaxation duals as approximate marginal guidance for MILP bottlenecks
+            if n_c > 0:
+                a_ub, b_ub, a_eq, b_eq, i_map, e_map = [], [], [], [], [], []
+                for ci, con in enumerate(model.constraints):
+                    if con.operator == "<=":
+                        a_ub.append(A[ci])
+                        b_ub.append(con.rhs)
+                        i_map.append((ci, 1.0))
+                    elif con.operator == ">=":
+                        a_ub.append(-A[ci])
+                        b_ub.append(-con.rhs)
+                        i_map.append((ci, -1.0))
+                    else:
+                        a_eq.append(A[ci])
+                        b_eq.append(con.rhs)
+                        e_map.append(ci)
+                lp_rel = linprog(
+                    c=c,
+                    A_ub=np.vstack(a_ub) if a_ub else None,
+                    b_ub=np.array(b_ub) if b_ub else None,
+                    A_eq=np.vstack(a_eq) if a_eq else None,
+                    b_eq=np.array(b_eq) if b_eq else None,
+                    bounds=[(v.lower_bound, v.upper_bound) for v in model.variables],
+                    method="highs",
+                )
+                if lp_rel.success:
+                    if (
+                        hasattr(lp_rel, "ineqlin")
+                        and lp_rel.ineqlin
+                        and lp_rel.ineqlin.marginals is not None
+                    ):
+                        for pos, (ci, flip) in enumerate(i_map):
+                            shadow_prices[ci] = round(
+                                float(lp_rel.ineqlin.marginals[pos]) * flip * sign, 4
+                            )
+                    if (
+                        hasattr(lp_rel, "eqlin")
+                        and lp_rel.eqlin
+                        and lp_rel.eqlin.marginals is not None
+                    ):
+                        for pos, ci in enumerate(e_map):
+                            shadow_prices[ci] = round(float(lp_rel.eqlin.marginals[pos]) * sign, 4)
 
     else:
-        # Nonlinear quadratic objective via multi-start SLSQP + integer rounding polish
+        # Nonlinear quadratic objective via multi-start SLSQP + feasibility filtering
         engine_name = "SciPy-SLSQP (Nonlinear)"
-        x0 = np.clip((lb + np.minimum(ub, lb + 100.0)) * 0.5, lb, ub)
+        hi_cap = np.minimum(ub, lb + 250.0)
+        starts = [
+            np.clip((lb + hi_cap) * 0.5, lb, ub),
+            np.clip(lb + (hi_cap - lb) * 0.15, lb, ub),
+            np.clip(lb + (hi_cap - lb) * 0.85, lb, ub),
+            np.clip(lb, lb, ub),
+        ]
         cons_list = []
         for ci, con in enumerate(model.constraints):
             row_a = A[ci]
@@ -154,31 +202,49 @@ def solve_universal_model(model: UniversalModel) -> UniversalSolveResult:
                     {"type": "eq", "fun": lambda x, a=row_a, r=rhs_val: float(a @ x) - r}
                 )
 
-        res = minimize(
-            lambda x: float(c @ x + q @ (x**2)),
-            x0,
-            method="SLSQP",
-            bounds=list(zip(lb, ub, strict=True)),
-            constraints=cons_list,
-            options={"maxiter": 400, "ftol": 1e-8},
-        )
-        if res.x is None:
-            status = "INFEASIBLE"
-        else:
-            x_cand = np.clip(res.x, lb, ub)
+        best_cand: np.ndarray | None = None
+        best_val = float("inf")
+        best_success = False
+        bounds_list = list(zip(lb, ub, strict=True))
+
+        def _obj_fn(x: np.ndarray) -> float:
+            return float(c @ x + q @ (x**2))
+
+        for x0 in starts:
+            cand_res = minimize(
+                _obj_fn,
+                x0,
+                method="SLSQP",
+                bounds=bounds_list,
+                constraints=cons_list,
+                options={"maxiter": 400, "ftol": 1e-8},
+            )
+            if cand_res.x is None:
+                continue
+            x_cand = np.clip(cand_res.x, lb, ub)
             if has_integer:
                 for i, flag in enumerate(integrality):
                     if flag:
                         x_cand[i] = round(float(x_cand[i]))
-            x_sol = x_cand
-            # Verify constraint feasibility
+            feasible = True
             if n_c > 0:
-                lhs_vals = A @ x_sol
+                lhs_vals = A @ x_cand
                 for ci in range(n_c):
                     if lhs_vals[ci] < c_lb[ci] - 1e-3 or lhs_vals[ci] > c_ub[ci] + 1e-3:
-                        status = "INFEASIBLE"
+                        feasible = False
                         break
-            if status != "INFEASIBLE" and not res.success:
+            if feasible:
+                val = _obj_fn(x_cand)
+                if best_cand is None or val < best_val:
+                    best_cand = x_cand
+                    best_val = val
+                    best_success = bool(cand_res.success)
+
+        if best_cand is None:
+            status = "INFEASIBLE"
+        else:
+            x_sol = best_cand
+            if not best_success:
                 status = "FEASIBLE"
 
     now_iso = datetime.now(UTC).isoformat()

@@ -99,6 +99,20 @@ const state = {
 
 const $ = (id) => document.getElementById(id);
 
+function esc(val) {
+  return String(val ?? "").replace(
+    /[&<>"']/g,
+    (ch) =>
+      ({
+        "&": "&amp;",
+        "<": "&lt;",
+        ">": "&gt;",
+        '"': "&quot;",
+        "'": "&#39;",
+      })[ch],
+  );
+}
+
 function toast(msg, kind = "ok") {
   const wrap = $("toast-container");
   const el = document.createElement("div");
@@ -205,9 +219,9 @@ async function loadScriptLogs() {
         ? `<span class="tag tag-err">${log.error_count}</span>`
         : `<span class="mono muted">0</span>`;
     tr.innerHTML = `
-      <td><strong>${log.script_name}</strong><div class="muted">${log.summary || ""}</div></td>
+      <td><strong>${esc(log.script_name)}</strong><div class="muted">${esc(log.summary || "")}</div></td>
       <td class="mono">${dtStr}</td>
-      <td class="mono">${log.username}</td>
+      <td class="mono">${esc(log.username)}</td>
       <td>${statusBadge}</td>
       <td class="mono">${Number(log.duration_sec).toFixed(2)}</td>
       <td class="mono">${log.rows_processed}</td>
@@ -227,16 +241,16 @@ async function loadLogErrors(logId, scriptName) {
       `/api/scripts/logs/${encodeURIComponent(logId)}/errors`,
     );
     if (!errs.length) {
-      box.innerHTML = `<div class="muted" style="padding:12px;">Скрипт <strong>${scriptName}</strong> выполнен без ошибок.</div>`;
+      box.innerHTML = `<div class="muted" style="padding:12px;">Скрипт <strong>${esc(scriptName)}</strong> выполнен без ошибок.</div>`;
       return;
     }
     box.innerHTML = errs
       .map(
         (e) => `
       <div class="error-item">
-        <div><strong>${e.source_name || "Импорт"}</strong> ${e.row_num ? `(строка ${e.row_num})` : ""}</div>
-        <div style="color:var(--err-text);margin-top:2px;">${e.message}</div>
-        ${e.raw_value ? `<div class="mono muted" style="font-size:11px;margin-top:2px;white-space:normal;">${e.raw_value}</div>` : ""}
+        <div><strong>${esc(e.source_name || "Импорт")}</strong> ${e.row_num ? `(строка ${e.row_num})` : ""}</div>
+        <div style="color:var(--err-text);margin-top:2px;">${esc(e.message)}</div>
+        ${e.raw_value ? `<div class="mono muted" style="font-size:11px;margin-top:2px;white-space:normal;">${esc(e.raw_value)}</div>` : ""}
       </div>
     `,
       )
@@ -345,7 +359,7 @@ function renderFlowchart(fc) {
           : `<span class="tag tag-neutral">Ожидание расчёта</span>`;
     blocks.push(`
       <div class="flow-node">
-        <strong>${st.label}</strong>
+        <strong>${esc(st.label)}</strong>
         <div class="mono muted">Операций: ${st.job_count}</div>
         <div class="mono muted" style="white-space:normal;">Линии: ${st.machines.slice(0, 4).join(", ")}${st.machines.length > 4 ? ` +${st.machines.length - 4}` : ""}</div>
         <div>${lateBadge}</div>
@@ -396,10 +410,10 @@ function renderMaterialLedger(ledger) {
     const tr = document.createElement("tr");
     tr.innerHTML = `
       <td class="mono">${fmtTimeOffset(ev.time_min, anchor)}</td>
-      <td class="mono"><strong>${ev.material_id}</strong></td>
-      <td>${ev.material_name}</td>
+      <td class="mono"><strong>${esc(ev.material_id)}</strong></td>
+      <td>${esc(ev.material_name)}</td>
       <td>${kindTag}</td>
-      <td class="mono">${ev.source}</td>
+      <td class="mono">${esc(ev.source)}</td>
       <td class="mono" style="color:${ev.delta > 0 ? "var(--ok-text)" : ev.delta < 0 ? "#b91c1c" : "var(--text-muted)"}">${ev.delta > 0 ? "+" : ""}${ev.delta}</td>
       <td class="mono"><strong>${ev.balance_after}</strong></td>
       <td>${ev.shortage > 0 ? `<span class="tag tag-err">-${ev.shortage}</span>` : '<span class="mono muted">0</span>'}</td>
@@ -446,7 +460,7 @@ function renderVersionDelta(deltaCube) {
           ? "var(--ok-text)"
           : "#b91c1c";
     tr.innerHTML = `
-      <td><strong>${r.metric}</strong> ${r.unit ? `(${r.unit})` : ""}</td>
+      <td><strong>${esc(r.metric)}</strong> ${r.unit ? `(${esc(r.unit)})` : ""}</td>
       <td class="mono">${fmtCost(r.version_a)}</td>
       <td class="mono">${fmtCost(r.version_b)}</td>
       <td class="mono" style="color:${color};font-weight:600;">${r.delta > 0 ? "+" : ""}${fmtCost(r.delta)}</td>
@@ -465,8 +479,8 @@ function renderVersionDelta(deltaCube) {
           ? "#b91c1c"
           : "var(--text-muted)";
     tr.innerHTML = `
-      <td class="mono"><strong>${j.job_id}</strong></td>
-      <td class="mono">${j.machine_a} / ${j.machine_b}</td>
+      <td class="mono"><strong>${esc(j.job_id)}</strong></td>
+      <td class="mono">${esc(j.machine_a)} / ${esc(j.machine_b)}</td>
       <td class="mono">${Math.round(j.end_a)} / ${Math.round(j.end_b)}м</td>
       <td class="mono">${j.delta_end_min > 0 ? "+" : ""}${j.delta_end_min}м</td>
       <td class="mono" style="color:${col};font-weight:600;">${j.delta_tard_min > 0 ? "+" : ""}${j.delta_tard_min}м</td>
@@ -629,7 +643,7 @@ function renderGantt(res) {
 
     const label = document.createElement("div");
     label.className = "gantt-row-label";
-    label.innerHTML = `<strong>${ms.machine_id}</strong><span class="muted mono">${ms.utilization_pct.toFixed(0)}% загр. • ${ms.job_count} оп.</span>`;
+    label.innerHTML = `<strong>${esc(ms.machine_id)}</strong><span class="muted mono">${ms.utilization_pct.toFixed(0)}% загр. • ${ms.job_count} оп.</span>`;
     row.appendChild(label);
 
     const track = document.createElement("div");
@@ -688,13 +702,13 @@ function showGanttTooltip(e, op, anchor) {
     ? `<br/>После: ${op.predecessor_ids.join(", ")}`
     : "";
   tip.innerHTML = `
-    <div class="mono" style="font-weight:700;margin-bottom:4px;">${op.job_id} • ${op.sku}</div>
-    <div style="color:#cbd5e1;">Семейство: <strong>${op.family}</strong> (после ${op.prev_family})${preds}</div>
+    <div class="mono" style="font-weight:700;margin-bottom:4px;">${esc(op.job_id)} • ${esc(op.sku)}</div>
+    <div style="color:#cbd5e1;">Семейство: <strong>${esc(op.family)}</strong> (после ${esc(op.prev_family)})${preds}</div>
     <div class="mono" style="margin-top:6px;">
       Переналадка: ${op.setup_min} мин (${fmtCost(op.setup_cost)})<br/>
       Работа: ${fmtTimeOffset(op.start_min, anchor)} → ${fmtTimeOffset(op.end_min, anchor)} (${op.duration_min}м)<br/>
       Срок: ${fmtTimeOffset(op.due_min, anchor)} • Опозд.: <span style="color:${op.tardiness_min > 0 ? "#fca5a5" : "#6ee7b7"}">${op.tardiness_min}м</span><br/>
-      Причина: ${op.bottleneck_reason}<br/>
+      Причина: ${esc(op.bottleneck_reason)}<br/>
       Риск ИИ: ${(op.neural_risk * 100).toFixed(1)}%
     </div>
   `;
@@ -720,7 +734,7 @@ function renderMachineCards(res) {
     card.className = "machine-card";
     card.innerHTML = `
       <div style="display:flex;justify-content:space-between;align-items:center;">
-        <div><strong>${ms.machine_id}</strong> <span class="muted">${ms.machine_name}</span></div>
+        <div><strong>${esc(ms.machine_id)}</strong> <span class="muted">${esc(ms.machine_name)}</span></div>
         <span class="tag tag-ok">${ms.utilization_pct.toFixed(1)}%</span>
       </div>
       <div class="bar-track"><div class="bar-fill" style="width:${ms.utilization_pct}%"></div></div>
@@ -753,14 +767,14 @@ function renderOperationsTable(res) {
     const tr = document.createElement("tr");
     const reasonTag =
       op.tardiness_min > 0
-        ? `<span class="tag tag-err">${op.bottleneck_reason}</span>`
-        : `<span class="tag tag-ok">${op.bottleneck_reason}</span>`;
+        ? `<span class="tag tag-err">${esc(op.bottleneck_reason)}</span>`
+        : `<span class="tag tag-ok">${esc(op.bottleneck_reason)}</span>`;
     tr.innerHTML = `
       <td class="mono">${op.machine_id}</td>
       <td class="mono">${op.position + 1}</td>
-      <td class="mono"><strong>${op.job_id}</strong></td>
-      <td>${op.sku}</td>
-      <td class="mono">${op.family}</td>
+      <td class="mono"><strong>${esc(op.job_id)}</strong></td>
+      <td>${esc(op.sku)}</td>
+      <td class="mono">${esc(op.family)}</td>
       <td class="mono">${op.setup_min > 0 ? `${op.setup_min}м` : "0"}</td>
       <td class="mono">${fmtTimeOffset(op.start_min, anchor)} → ${fmtTimeOffset(op.end_min, anchor)}</td>
       <td class="mono">${fmtTimeOffset(op.due_min, anchor)}</td>
@@ -1094,9 +1108,9 @@ function renderProcurementPlan(res) {
     const tr = document.createElement("tr");
     tr.innerHTML = `
       <td class="mono">${fmtTimeOffset(po.delivery_min, anchor)}</td>
-      <td class="mono"><strong>${po.supplier_id}</strong></td>
-      <td>${po.supplier_name}</td>
-      <td class="mono">${po.material_id}</td>
+      <td class="mono"><strong>${esc(po.supplier_id)}</strong></td>
+      <td>${esc(po.supplier_name)}</td>
+      <td class="mono">${esc(po.material_id)}</td>
       <td class="mono"><strong>${po.quantity}</strong></td>
       <td class="mono">${fmtCost(po.unit_price)}</td>
       <td class="mono">${fmtCost(po.fixed_cost)}</td>
@@ -1337,7 +1351,7 @@ function renderMapperJobsColumns() {
   const wrap = $("map-preview-wrap");
   const tbl = document.createElement("table");
   tbl.className = "grid-table";
-  tbl.innerHTML = `<thead><tr>${sheet.columns.map((c) => `<th>${c}</th>`).join("")}</tr></thead>`;
+  tbl.innerHTML = `<thead><tr>${sheet.columns.map((c) => `<th>${esc(c)}</th>`).join("")}</tr></thead>`;
   const tb = document.createElement("tbody");
   for (const r of sheet.preview_rows) {
     const tr = document.createElement("tr");
@@ -1403,12 +1417,12 @@ function renderPreviewBox(wrapId, data) {
   }
   const tbl = document.createElement("table");
   tbl.className = "grid-table";
-  tbl.innerHTML = `<thead><tr>${data.columns.map((c) => `<th>${c}</th>`).join("")}</tr></thead>`;
+  tbl.innerHTML = `<thead><tr>${data.columns.map((c) => `<th>${esc(c)}</th>`).join("")}</tr></thead>`;
   const tb = document.createElement("tbody");
   for (const r of data.preview_rows || []) {
     const tr = document.createElement("tr");
     tr.innerHTML = data.columns
-      .map((c) => `<td class="mono">${r[c] ?? ""}</td>`)
+      .map((c) => `<td class="mono">${esc(r[c] ?? "")}</td>`)
       .join("");
     tb.appendChild(tr);
   }
@@ -1995,9 +2009,11 @@ function wireEvents() {
     e.target.value = "";
   });
   $("btn-univ-copilot").addEventListener("click", runUniversalCopilot);
+  $("btn-univ-compare").addEventListener("click", compareUniversalScenarios);
 
   // --- Кабинет Директора и Гибридный ИИ-Копилот ---
   $("btn-cockpit-refresh").addEventListener("click", loadCockpit);
+  $("btn-run-cascade").addEventListener("click", runIBPCascade);
   $("btn-toggle-llm-cfg").addEventListener("click", () =>
     $("llm-cfg-panel").classList.toggle("hidden"),
   );
@@ -2171,7 +2187,7 @@ function renderUniversalResult(res) {
   $("univ-insights").innerHTML = res.bottleneck_insights
     .map(
       (msg) =>
-        `<div class="tag tag-warn" style="padding:6px 10px;white-space:normal;">${msg}</div>`,
+        `<div class="tag tag-warn" style="padding:6px 10px;white-space:normal;">${esc(msg)}</div>`,
     )
     .join("");
 
@@ -2180,12 +2196,12 @@ function renderUniversalResult(res) {
   for (const v of res.variables) {
     const tr = document.createElement("tr");
     tr.innerHTML = `
-      <td><strong>${v.name}</strong> <span class="muted mono">(${v.id})</span></td>
-      <td class="mono">${v.var_type}</td>
-      <td class="mono"><strong>${v.value}</strong> ${v.unit || ""}</td>
+      <td><strong>${esc(v.name)}</strong> <span class="muted mono">(${esc(v.id)})</span></td>
+      <td class="mono">${esc(v.var_type)}</td>
+      <td class="mono"><strong>${v.value}</strong> ${esc(v.unit || "")}</td>
       <td class="mono">[${v.lower_bound}; ${v.upper_bound}]</td>
       <td class="mono">${fmtCost(v.contribution)}</td>
-      <td><span class="tag ${v.bound_status === "INTERIOR" ? "tag-ok" : "tag-neutral"}">${v.bound_status}</span></td>
+      <td><span class="tag ${v.bound_status === "INTERIOR" ? "tag-ok" : "tag-neutral"}">${esc(v.bound_status)}</span></td>
     `;
     vTb.appendChild(tr);
   }
@@ -2195,9 +2211,9 @@ function renderUniversalResult(res) {
   for (const c of res.constraints) {
     const tr = document.createElement("tr");
     tr.innerHTML = `
-      <td><strong>${c.name}</strong></td>
+      <td><strong>${esc(c.name)}</strong></td>
       <td class="mono">${c.lhs}</td>
-      <td class="mono">${c.operator} ${c.rhs}</td>
+      <td class="mono">${esc(c.operator)} ${c.rhs}</td>
       <td class="mono">${c.utilization_pct}% ${c.is_binding ? '<span class="tag tag-err">УЗКОЕ МЕСТО</span>' : ""}</td>
       <td class="mono">${c.shadow_price !== null ? c.shadow_price : "—"}</td>
     `;
@@ -2253,23 +2269,72 @@ async function loadUniversalScenarios(modelId) {
   );
   const wrap = $("univ-scenarios-wrap");
   const tb = $("univ-scenarios-tbody");
+  const selA = $("univ-cmp-a");
+  const selB = $("univ-cmp-b");
   tb.innerHTML = "";
+  selA.innerHTML = "";
+  selB.innerHTML = "";
+  $("univ-compare-wrap").classList.add("hidden");
   if (!list.length) {
     wrap.classList.add("hidden");
     return;
   }
   wrap.classList.remove("hidden");
   for (const s of list) {
+    const lbl = `${s.version_tag} (${fmtCost(s.objective_value)})`;
+    selA.add(new Option(lbl, s.scenario_id));
+    selB.add(new Option(lbl, s.scenario_id));
     const tr = document.createElement("tr");
     tr.innerHTML = `
-      <td><strong>${s.version_tag}</strong></td>
-      <td><span class="tag ${s.status === "OPTIMAL" ? "tag-ok" : "tag-warn"}">${s.status}</span></td>
-      <td class="mono">${s.solver_engine}</td>
+      <td><strong>${esc(s.version_tag)}</strong></td>
+      <td><span class="tag ${s.status === "OPTIMAL" ? "tag-ok" : "tag-warn"}">${esc(s.status)}</span></td>
+      <td class="mono">${esc(s.solver_engine)}</td>
       <td class="mono"><strong>${fmtCost(s.objective_value)}</strong></td>
       <td class="mono">${s.runtime_sec}с</td>
       <td class="mono">${new Date(s.created_at).toLocaleString("ru-RU")}</td>
     `;
     tb.appendChild(tr);
+  }
+  if (list.length >= 2) {
+    selA.selectedIndex = 1;
+    selB.selectedIndex = 0;
+  }
+}
+
+async function compareUniversalScenarios() {
+  const modelId = state.universalModel?.id;
+  const scA = $("univ-cmp-a").value;
+  const scB = $("univ-cmp-b").value;
+  if (!modelId || !scA || !scB) return;
+  try {
+    const cmp = await apiFetch(
+      `/api/universal/models/${encodeURIComponent(modelId)}/compare?scenario_a=${encodeURIComponent(scA)}&scenario_b=${encodeURIComponent(scB)}`,
+    );
+    $("univ-compare-wrap").classList.remove("hidden");
+    $("univ-cmp-hdr-a").textContent =
+      `${cmp.version_a} (${fmtCost(cmp.objective_a)})`;
+    $("univ-cmp-hdr-b").textContent =
+      `${cmp.version_b} (${fmtCost(cmp.objective_b)})`;
+    const tb = $("univ-compare-tbody");
+    tb.innerHTML = "";
+    for (const row of cmp.variables_delta) {
+      const cls =
+        row.delta > 0 ? "text-ok" : row.delta < 0 ? "tag-err" : "muted";
+      const tr = document.createElement("tr");
+      tr.innerHTML = `
+        <td><strong>${esc(row.name)}</strong> <span class="muted mono">(${esc(row.var_id)})</span></td>
+        <td class="mono">${row.val_a} ${esc(row.unit)}</td>
+        <td class="mono">${row.val_b} ${esc(row.unit)}</td>
+        <td class="mono ${cls}"><strong>${row.delta > 0 ? "+" : ""}${row.delta}</strong></td>
+        <td class="mono">${row.delta_pct !== null ? `${row.delta_pct > 0 ? "+" : ""}${row.delta_pct}%` : "—"}</td>
+      `;
+      tb.appendChild(tr);
+    }
+    toast(
+      `Дельта цели: ${cmp.objective_delta > 0 ? "+" : ""}${fmtCost(cmp.objective_delta)}`,
+    );
+  } catch (err) {
+    toast(err.message, "err");
   }
 }
 
@@ -2357,11 +2422,11 @@ async function runUniversalCopilot() {
     const box = $("univ-copilot-memo");
     box.classList.remove("hidden");
     box.innerHTML = `
-      <div><strong>${memo.headline}</strong> <span class="tag tag-neutral mono">${memo.mode}</span></div>
-      <div style="font-size:12.5px;">${memo.narrative}</div>
-      <div><strong>Ключевые факты:</strong><ul>${memo.key_findings.map((x) => `<li>${x}</li>`).join("")}</ul></div>
-      <div><strong>План действий директора:</strong><ul>${memo.action_plan.map((x) => `<li>${x}</li>`).join("")}</ul></div>
-      <div><strong>Риски:</strong><ul>${memo.risk_alerts.map((x) => `<li>${x}</li>`).join("")}</ul></div>
+      <div><strong>${esc(memo.headline)}</strong> <span class="tag tag-neutral mono">${esc(memo.mode)}</span></div>
+      <div style="font-size:12.5px;">${esc(memo.narrative)}</div>
+      <div><strong>Ключевые факты:</strong><ul>${memo.key_findings.map((x) => `<li>${esc(x)}</li>`).join("")}</ul></div>
+      <div><strong>План действий директора:</strong><ul>${memo.action_plan.map((x) => `<li>${esc(x)}</li>`).join("")}</ul></div>
+      <div><strong>Риски:</strong><ul>${memo.risk_alerts.map((x) => `<li>${esc(x)}</li>`).join("")}</ul></div>
     `;
   } catch (err) {
     toast(err.message, "err");
@@ -2434,12 +2499,12 @@ async function loadCockpit() {
       card.className = "signal-card";
       card.innerHTML = `
         <div class="signal-head">
-          <span class="signal-title">${s.title}</span>
-          <span class="signal-dot ${s.status}" title="${s.status}"></span>
+          <span class="signal-title">${esc(s.title)}</span>
+          <span class="signal-dot ${esc(s.status)}" title="${esc(s.status)}"></span>
         </div>
-        <div class="signal-metric mono">${s.primary_metric}</div>
-        <div class="signal-sub">${s.subtext}</div>
-        <div class="signal-action">→ ${s.recommended_action}</div>
+        <div class="signal-metric mono">${esc(s.primary_metric)}</div>
+        <div class="signal-sub">${esc(s.subtext)}</div>
+        <div class="signal-action">→ ${esc(s.recommended_action)}</div>
       `;
       card.onclick = () => {
         if (s.domain === "production") {
@@ -2465,7 +2530,7 @@ async function loadCockpit() {
     $("cockpit-brief").innerHTML = `
       <strong>Вывод гибридного ИИ-директора:</strong>
       <ul style="margin:4px 0 0 16px;padding:0;">
-        ${data.ai_executive_brief.map((line) => `<li>${line}</li>`).join("")}
+        ${data.ai_executive_brief.map((line) => `<li>${esc(line)}</li>`).join("")}
       </ul>
     `;
 
@@ -2477,8 +2542,8 @@ async function loadCockpit() {
       for (const b of data.top_bottlenecks) {
         const tr = document.createElement("tr");
         tr.innerHTML = `
-          <td>${b.source}</td>
-          <td><strong>${b.constraint_name}</strong><div class="muted">${b.action_hint}</div></td>
+          <td>${esc(b.source)}</td>
+          <td><strong>${esc(b.constraint_name)}</strong><div class="muted">${esc(b.action_hint)}</div></td>
           <td class="mono">${b.utilization_pct}%</td>
           <td class="mono">${b.shadow_price !== null ? b.shadow_price : "—"}</td>
         `;
@@ -2494,18 +2559,18 @@ async function loadCockpit() {
       for (const m of data.saved_models) {
         const tr = document.createElement("tr");
         tr.innerHTML = `
-          <td><strong>${m.name}</strong></td>
-          <td class="mono">${m.domain_category}</td>
-          <td><span class="tag tag-neutral">${m.version_tag}</span></td>
+          <td><strong>${esc(m.name)}</strong></td>
+          <td class="mono">${esc(m.domain_category)}</td>
+          <td><span class="tag tag-neutral">${esc(m.version_tag)}</span></td>
           <td class="mono">${m.last_objective !== null ? fmtCost(m.last_objective) : "—"}</td>
           <td style="display:flex;gap:4px;">
-            <button class="btn btn-outline small" data-open-id="${m.id}">Открыть</button>
-            <button class="btn btn-outline small" data-del-id="${m.id}">×</button>
+            <button class="btn btn-outline small" data-open-id="${esc(m.id)}">Открыть</button>
+            <button class="btn btn-outline small" data-del-id="${esc(m.id)}">×</button>
           </td>
         `;
-        tr.querySelector(`[data-open-id="${m.id}"]`).onclick = () =>
+        tr.querySelector(`[data-open-id="${esc(m.id)}"]`).onclick = () =>
           openSavedUniversalModel(m.id);
-        tr.querySelector(`[data-del-id="${m.id}"]`).onclick = async () => {
+        tr.querySelector(`[data-del-id="${esc(m.id)}"]`).onclick = async () => {
           await apiFetch(`/api/universal/models/${encodeURIComponent(m.id)}`, {
             method: "DELETE",
           });
@@ -2517,6 +2582,64 @@ async function loadCockpit() {
     }
   } catch (err) {
     toast(err.message, "err");
+  }
+}
+
+async function runIBPCascade() {
+  const mult = parseFloat($("cascade-mult").value) || 1.0;
+  const btn = $("btn-run-cascade");
+  btn.disabled = true;
+  btn.textContent = "Считаю контур...";
+  try {
+    const res = await apiFetch("/api/ibp/cascade/run", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        scenario_label: `Сквозной план (x${mult.toFixed(2)})`,
+        sales_demand_multiplier: mult,
+      }),
+    });
+    $("cascade-result-box").classList.remove("hidden");
+    const stTag = $("cascade-status-tag");
+    stTag.className = `tag mono ${res.is_all_feasible ? "tag-ok" : "tag-err"}`;
+    stTag.textContent = res.is_all_feasible
+      ? `БАЛАНС СОГЛАСОВАН (${res.total_runtime_sec}с)`
+      : `РАЗРЫВ ЦЕПОЧКИ (${res.total_runtime_sec}с)`;
+    $("cascade-ebitda").textContent = fmtCost(res.consolidated_ebitda_est);
+    $("cascade-verdict").textContent = res.executive_verdict;
+
+    const tb = $("cascade-steps-tbody");
+    tb.innerHTML = "";
+    for (const s of res.steps) {
+      const cls =
+        s.status === "OPTIMAL"
+          ? "tag-ok"
+          : s.status === "FEASIBLE"
+            ? "tag-warn"
+            : "tag-err";
+      const tr = document.createElement("tr");
+      tr.innerHTML = `
+        <td class="mono"><strong>${s.step_order}</strong></td>
+        <td><strong>${esc(s.title)}</strong><div class="muted mono">${esc(s.solver_engine)}</div></td>
+        <td><div class="muted" style="white-space:normal;">${s.applied_links.map(esc).join("<br/>")}</div></td>
+        <td><span class="tag ${cls}">${esc(s.status)}</span></td>
+        <td class="mono"><strong>${fmtCost(s.objective_value)}</strong><div class="muted">${esc(s.key_driver_summary)}</div></td>
+        <td class="muted" style="white-space:normal;">${esc(s.bottleneck_note)}</td>
+      `;
+      tb.appendChild(tr);
+    }
+    await loadScriptLogs();
+    toast(
+      res.is_all_feasible
+        ? `Сквозной каскад согласован: ~${fmtCost(res.consolidated_ebitda_est)} млн ₽`
+        : "Внимание: выявлен разрыв цепочки каскада!",
+      res.is_all_feasible ? "ok" : "err",
+    );
+  } catch (err) {
+    toast(err.message, "err");
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "▶ Запустить сквозной пересчёт компании";
   }
 }
 

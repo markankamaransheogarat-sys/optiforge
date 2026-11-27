@@ -20,6 +20,13 @@ class Settings:
     max_time_limit_sec: float = float(os.getenv("OPTIFORGE_MAX_TIME_LIMIT", "30.0"))
     max_workers: int = int(os.getenv("OPTIFORGE_MAX_WORKERS", str(min(4, os.cpu_count() or 2))))
     max_upload_bytes: int = 10 * 1024 * 1024  # 10 MB
+    api_token: str = os.getenv("OPTIFORGE_API_TOKEN", "")
+    allow_private_urls: bool = os.getenv("OPTIFORGE_ALLOW_PRIVATE_URLS", "0") == "1"
+    allowed_sqlite_dir: Path | None = (
+        Path(os.environ["OPTIFORGE_ALLOWED_SQLITE_DIR"])
+        if os.getenv("OPTIFORGE_ALLOWED_SQLITE_DIR")
+        else None
+    )
 
     def ensure_dirs(self) -> None:
         """Create required runtime directories if missing."""

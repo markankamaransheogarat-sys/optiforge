@@ -545,3 +545,14 @@ class OptiForgeRepository:
                 (model_id, limit),
             ).fetchall()
         return [UniversalScenarioRecord(**dict(r)) for r in rows]
+
+    def get_universal_scenario_result(self, scenario_id: str) -> UniversalSolveResult:
+        """Fetch full solved result payload for a historical scenario snapshot."""
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT result_json FROM universal_scenarios WHERE scenario_id = ?",
+                (scenario_id,),
+            ).fetchone()
+        if row is None:
+            raise ResourceNotFoundError(f"Сценарий '{scenario_id}' не найден")
+        return UniversalSolveResult.model_validate_json(row["result_json"])

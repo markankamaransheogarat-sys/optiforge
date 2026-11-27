@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from app.domain.models import (
     KPIBreakdown,
     MachineScheduleSummary,
+    ProcurementOrder,
     ScheduledOperation,
 )
 from app.engine.compiled import CompiledProblem
@@ -190,6 +191,7 @@ def evaluate_machine_sequence(
 def _evaluate_material_logistics(
     problem: CompiledProblem,
     machine_evals: tuple[MachineEval, ...] | list[MachineEval],
+    extra_replenishments: list[ProcurementOrder] | None = None,
 ) -> tuple[float, float, float, float, float]:
     """Evaluate FIFO perishable batches, shortage, holding cost, spoilage, and warehouse cap.
 
@@ -212,6 +214,13 @@ def _evaluate_material_logistics(
         rep_q = problem.mat_replenish_qty[mat_idx]
         if rep_t >= 0.0 and rep_q > 0.0:
             events.append((rep_t, mat_idx, rep_q))
+
+    if extra_replenishments:
+        mat_idx_map = {mid: i for i, mid in enumerate(problem.material_ids)}
+        for order in extra_replenishments:
+            m_idx = mat_idx_map.get(order.material_id, -1)
+            if m_idx >= 0 and order.quantity > 0.0:
+                events.append((order.delivery_min, m_idx, order.quantity))
 
     j_mat = problem.job_material_idx
     j_qty = problem.job_material_qty
@@ -504,6 +513,7 @@ def evaluate_solution(
     problem: CompiledProblem,
     sequences: list[list[int]] | tuple[tuple[int, ...], ...],
     cached_machine_evals: list[MachineEval] | None = None,
+    extra_replenishments: list[ProcurementOrder] | None = None,
 ) -> SolutionEval:
     """Aggregate machine evaluations, makespan, and material balance into SolutionEval."""
     if problem.has_precedence:
@@ -540,7 +550,7 @@ def evaluate_solution(
 
     makespan_cost = (makespan_min / 60.0) * problem.weights.makespan_per_hour
     shortage, spoilage, overflow, holding_cost, spoilage_cost = _evaluate_material_logistics(
-        problem, m_evals
+        problem, m_evals, extra_replenishments=extra_replenishments
     )
     stockout_penalty = (shortage + overflow) * problem.weights.stockout_penalty_per_unit
     total_cost = (
@@ -580,9 +590,11 @@ def build_detailed_schedule(
     problem: CompiledProblem,
     sequences: list[list[int]],
     risk_by_job: dict[str, float] | None = None,
+    procurement_plan: list[ProcurementOrder] | None = None,
+    procurement_cost: float = 0.0,
 ) -> tuple[KPIBreakdown, list[MachineScheduleSummary], list[ScheduledOperation]]:
     """Expand an integer schedule into full domain KPIs, machine summaries, and operations."""
-    sol_eval = evaluate_solution(problem, sequences)
+    sol_eval = evaluate_solution(problem, sequences, extra_replenishments=procurement_plan)
     risks = risk_by_job or {}
 
     operations: list[ScheduledOperation] = []
@@ -722,7 +734,7 @@ def build_detailed_schedule(
     )
 
     kpis = KPIBreakdown(
-        total_cost=round(sol_eval.total_cost, 2),
+        total_cost=round(sol_eval.total_cost + procurement_cost, 2),
         tardiness_cost=round(sol_eval.tardiness_cost, 2),
         setup_cost=round(sol_eval.setup_cost, 2),
         run_cost=round(sol_eval.run_cost, 2),
@@ -731,7 +743,7 @@ def build_detailed_schedule(
         stockout_penalty=round(sol_eval.stockout_penalty, 2),
         holding_cost=round(sol_eval.holding_cost, 2),
         spoilage_cost=round(sol_eval.spoilage_cost, 2),
-        procurement_cost=0.0,
+        procurement_cost=round(procurement_cost, 2),
         makespan_min=round(sol_eval.makespan_min, 2),
         total_tardiness_min=round(sol_eval.total_tardiness_min, 2),
         total_setup_min=round(sol_eval.total_setup_min, 2),
