@@ -34,6 +34,7 @@ from app.integrations.connectors import (
     fetch_http_json_table,
     fetch_sql_table,
     rows_dicts_to_problem_dataset,
+    suggest_erp_column_mapping,
 )
 from app.io.presets import get_preset_dataset, list_presets
 from app.io.spreadsheets import (
@@ -65,6 +66,12 @@ from app.universal.driver_tree import (
 from app.universal.excel_io import (
     export_universal_model_xlsx,
     import_universal_model_xlsx,
+)
+from app.universal.hypercube import (
+    HypercubeModel,
+    HypercubeSolveResponse,
+    compile_and_solve_hypercube,
+    list_hypercube_presets,
 )
 from app.universal.models import (
     AuditTrailEntry,
@@ -138,6 +145,13 @@ async def _verify_api_token(request: Request) -> None:
         actor_user, actor_role = parsed
     elif supplied and settings.api_token and hmac.compare_digest(supplied, settings.api_token):
         actor_user, actor_role = "api-admin", "director"
+    elif settings.sso_trusted_header and request.headers.get(settings.sso_trusted_header):
+        actor_user = request.headers[settings.sso_trusted_header].strip()[:64]
+        actor_role = (
+            settings.sso_default_role
+            if settings.sso_default_role in ("director", "analyst", "viewer")
+            else "analyst"
+        )
     elif settings.api_token or settings.require_auth:
         raise HTTPException(status_code=401, detail="Требуется авторизация (Bearer токен)")
 
@@ -152,6 +166,12 @@ async def _verify_api_token(request: Request) -> None:
                 status_code=403,
                 detail="Роль 'Наблюдатель (viewer)' не имеет прав на изменение моделей и запуск расчётов",
             )
+
+
+def _workspace_id(request: Request) -> str:
+    raw = request.headers.get("X-Workspace-Id", "default").strip()
+    clean = "".join(c for c in raw if c.isalnum() or c in ("_", "-"))[:64]
+    return clean or "default"
 
 
 router = APIRouter(
@@ -193,9 +213,10 @@ async def health(request: Request) -> dict[str, Any]:
 
 @router.get("/datasets")
 async def list_datasets(request: Request) -> list[dict[str, Any]]:
-    """List all stored datasets."""
+    """List all stored datasets in active workspace."""
     _, repo, _, _ = _deps(request)
-    return [d.model_dump() for d in repo.list_datasets()]
+    ws = _workspace_id(request)
+    return [d.model_dump() for d in repo.list_datasets(workspace_id=ws)]
 
 
 @router.get("/datasets/{dataset_id}")
@@ -210,7 +231,7 @@ async def create_or_update_dataset(dataset: ProblemDataset, request: Request) ->
     """Validate and save a ProblemDataset (e.g., edited in browser grid)."""
     _, repo, _, _ = _deps(request)
     compile_problem(dataset)
-    return repo.save_dataset(dataset)
+    return repo.save_dataset(dataset, workspace_id=_workspace_id(request))
 
 
 @router.delete("/datasets/{dataset_id}")
@@ -908,9 +929,9 @@ async def solve_universal(model: UniversalModel, request: Request) -> UniversalS
 
 @router.get("/universal/models")
 async def list_saved_universal_models(request: Request) -> list[UniversalModelSummary]:
-    """List persisted custom & industry business optimization models."""
+    """List persisted custom & industry business optimization models in active workspace."""
     _, repo, _, _ = _deps(request)
-    return repo.list_universal_models()
+    return repo.list_universal_models(workspace_id=_workspace_id(request))
 
 
 @router.post("/universal/models")
@@ -922,8 +943,9 @@ async def save_universal_model_endpoint(
     """Save (create or update) a universal business model and optionally solve immediately."""
     _, repo, _, _ = _deps(request)
     actor = getattr(request.state, "actor_username", "planner@optiforge.local")
+    ws = _workspace_id(request)
     res: UniversalSolveResult | None = solve_universal_model(model) if solve_now else None
-    saved = repo.save_universal_model(model, last_result=res, actor=actor)
+    saved = repo.save_universal_model(model, last_result=res, actor=actor, workspace_id=ws)
     if res is not None and saved.id:
         res = res.model_copy(update={"model_id": saved.id})
         repo.save_universal_scenario(saved.id, res)
@@ -968,7 +990,7 @@ async def solve_saved_universal_model(
     model, _ = repo.get_universal_model(model_id)
     if version_tag:
         model = model.model_copy(update={"version_tag": version_tag})
-        repo.save_universal_model(model)
+        repo.save_universal_model(model, workspace_id=_workspace_id(request))
     res = solve_universal_model(model)
     repo.save_universal_scenario(model_id, res)
     repo.record_script_log(
@@ -1066,7 +1088,9 @@ async def transition_model_workflow(
             "locked_by": actor if req.status == "LOCKED" else None,
         }
     )
-    saved = repo.save_universal_model(updated, actor=actor, bypass_lock=True)
+    saved = repo.save_universal_model(
+        updated, actor=actor, bypass_lock=True, workspace_id=_workspace_id(request)
+    )
     repo.record_audit(
         entity_type="universal_model",
         entity_id=model_id,
@@ -1273,3 +1297,297 @@ async def copilot_build_model(req: CopilotBuildRequest, request: Request) -> dic
         summary=f"Режим: {mode}, {res.solver_engine}, цель={res.objective_value}",
     )
     return {"mode": mode, "model": model, "preview_result": res}
+
+
+# --- Sparse N-D Hypercube Constructor & Async Worker Queue ---
+
+
+class UniversalAsyncJobRequest(BaseModel):
+    """Queue either a HypercubeModel or a UniversalModel for background worker solve."""
+
+    kind: str = Field(..., pattern="^(hypercube|universal)$")
+    hypercube: HypercubeModel | None = None
+    universal: UniversalModel | None = None
+
+
+class WorkspaceCreateRequest(BaseModel):
+    """Create or rename an isolated tenant/business-unit workspace."""
+
+    id: str = Field(..., min_length=2, max_length=64)
+    name: str = Field(..., min_length=1, max_length=120)
+
+
+class ErpPreviewRequest(BaseModel):
+    """Preview 1C OData / REST JSON / PostgreSQL / SQLite source and auto-suggest mapping."""
+
+    source_type: str = Field(..., pattern="^(1c_odata|rest_json|sqlite|postgresql)$")
+    url_or_dsn: str = Field(..., min_length=3, max_length=500)
+    query: str = Field(default="SELECT * FROM jobs LIMIT 50", max_length=4000)
+    auth_header: str = Field(default="", max_length=500)
+    limit: int = Field(default=50, ge=1, le=500)
+
+
+class ErpImportDatasetRequest(BaseModel):
+    """Import rows from 1C / ERP / SQL using explicit column field_mapping."""
+
+    source_type: str = Field(..., pattern="^(1c_odata|rest_json|sqlite|postgresql)$")
+    url_or_dsn: str = Field(..., min_length=3, max_length=500)
+    query: str = Field(default="SELECT * FROM jobs", max_length=4000)
+    auth_header: str = Field(default="", max_length=500)
+    dataset_name: str = Field(default="Импорт 1С/ERP", min_length=1, max_length=120)
+    field_mapping: dict[str, str] = Field(default_factory=dict)
+
+
+@router.get("/hypercubes/presets")
+async def get_hypercube_presets() -> list[HypercubeModel]:
+    """Return built-in multi-dimensional multi-period EPM hypercube blueprints."""
+    return list_hypercube_presets()
+
+
+@router.get("/hypercubes")
+async def list_saved_hypercubes(request: Request) -> list[dict[str, Any]]:
+    """List saved multi-dimensional hypercubes in active workspace."""
+    _, repo, _, _ = _deps(request)
+    return repo.list_hypercubes(workspace_id=_workspace_id(request))
+
+
+@router.get("/hypercubes/{cube_id}")
+async def get_saved_hypercube(cube_id: str, request: Request) -> dict[str, Any]:
+    """Load saved hypercube definition and latest solve result."""
+    _, repo, _, _ = _deps(request)
+    cube, res = repo.get_hypercube(cube_id)
+    return {"hypercube": cube, "last_result": res}
+
+
+@router.post("/hypercubes/solve")
+async def solve_hypercube_endpoint(
+    cube: HypercubeModel, request: Request
+) -> HypercubeSolveResponse:
+    """Compile N-D multi-period rolling hypercube into sparse HiGHS model and solve."""
+    _, repo, _, _ = _deps(request)
+    res = compile_and_solve_hypercube(cube)
+    repo.record_script_log(
+        script_code="SOLVE_HYPERCUBE",
+        script_name=f"Гиперкуб N-D ({cube.name})",
+        category="calc",
+        status="OK" if res.status in {"OPTIMAL", "FEASIBLE"} else "ERROR",
+        duration_sec=res.runtime_sec,
+        rows_processed=res.total_variables,
+        summary=f"{res.solver_engine}, {len(res.slices)} срезов × {len(res.periods)} пер., цель={res.objective_value}",
+    )
+    return res
+
+
+@router.post("/hypercubes")
+async def save_and_solve_hypercube(
+    cube: HypercubeModel,
+    request: Request,
+    solve_now: bool = True,
+) -> dict[str, Any]:
+    """Save Hypercube to active workspace and optionally compute HiGHS solution."""
+    _, repo, _, _ = _deps(request)
+    actor = getattr(request.state, "actor_username", "planner@optiforge.local")
+    ws = _workspace_id(request)
+    scoped = cube.model_copy(update={"workspace_id": ws})
+    res = compile_and_solve_hypercube(scoped) if solve_now else None
+    saved = repo.save_hypercube(scoped, last_result=res, actor=actor)
+    if res is not None and saved.id:
+        res = res.model_copy(update={"cube_id": saved.id})
+    return {"hypercube": saved, "result": res}
+
+
+@router.post("/universal/jobs")
+async def enqueue_universal_job(req: UniversalAsyncJobRequest, request: Request) -> dict[str, Any]:
+    """Queue heavy Universal MILP or N-D Hypercube calculation in background worker pool."""
+    _, _, _, job_manager = _deps(request)
+    ws = _workspace_id(request)
+    if req.kind == "hypercube":
+        if req.hypercube is None:
+            raise HTTPException(status_code=422, detail="Укажите hypercube payload")
+        cube = req.hypercube.model_copy(update={"workspace_id": ws})
+        return job_manager.submit_universal_job(
+            kind="hypercube",
+            workspace_id=ws,
+            fn=lambda: compile_and_solve_hypercube(cube),
+        )
+    if req.universal is None:
+        raise HTTPException(status_code=422, detail="Укажите universal payload")
+    model = req.universal
+    return job_manager.submit_universal_job(
+        kind="universal",
+        workspace_id=ws,
+        fn=lambda: solve_universal_model(model),
+    )
+
+
+@router.get("/universal/jobs/{job_id}")
+async def poll_universal_job(job_id: str, request: Request) -> dict[str, Any]:
+    """Poll background worker job status and solved payload."""
+    _, _, _, job_manager = _deps(request)
+    job = job_manager.get_universal_job(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail=f"Задача '{job_id}' не найдена")
+    return job
+
+
+# --- Multi-Tenant Workspaces, Canvas Graph Layout & Enterprise SaaS Telemetry ---
+
+
+@router.get("/workspaces")
+async def list_workspaces_endpoint(request: Request) -> list[dict[str, str]]:
+    """List available multi-tenant business workspaces."""
+    _, repo, _, _ = _deps(request)
+    return repo.list_workspaces()
+
+
+@router.post("/workspaces")
+async def create_workspace_endpoint(
+    req: WorkspaceCreateRequest, request: Request
+) -> dict[str, str]:
+    """Create a new isolated tenant workspace."""
+    _, repo, _, _ = _deps(request)
+    return repo.create_workspace(req.id, req.name)
+
+
+@router.get("/system/architecture")
+async def get_system_architecture(request: Request) -> dict[str, Any]:
+    """Expose enterprise SaaS architecture telemetry, Postgres migration DDL & SSO mode."""
+    settings, repo, _, job_manager = _deps(request)
+    return {
+        "storage_active": "postgresql"
+        if settings.database_url.startswith("postgres")
+        else "sqlite_wal",
+        "database_url_configured": bool(settings.database_url),
+        "postgres_ddl": repo.get_postgres_migration_ddl(),
+        "sso_enabled": bool(settings.sso_trusted_header),
+        "sso_header": settings.sso_trusted_header or None,
+        "workspaces_count": len(repo.list_workspaces()),
+        "queued_universal_jobs": len(job_manager.universal_jobs),
+        "max_workers": settings.max_workers,
+    }
+
+
+@router.get("/ibp/canvas")
+async def get_ibp_canvas_layout(request: Request) -> dict[str, Any]:
+    """Retrieve persisted visual drag-and-drop node positions for current workspace."""
+    _, repo, _, _ = _deps(request)
+    ws = _workspace_id(request)
+    saved = repo.get_kv(f"ibp_canvas_{ws}")
+    if isinstance(saved, dict) and isinstance(saved.get("nodes"), list):
+        return saved
+    return {
+        "nodes": [
+            {"id": "sales_sop", "title": "Продажи и S&OP", "x": 30, "y": 40, "color": "#2563eb"},
+            {
+                "id": "production",
+                "title": "Производство APS",
+                "x": 310,
+                "y": 40,
+                "color": "#0891b2",
+            },
+            {"id": "rail_fleet", "title": "ЖД Парк и Тариф", "x": 30, "y": 195, "color": "#7c3aed"},
+            {"id": "logistics", "title": "Склад и Закупки", "x": 310, "y": 195, "color": "#059669"},
+            {"id": "hr_wfm", "title": "Персонал HR / WFM", "x": 590, "y": 195, "color": "#d97706"},
+            {"id": "fpa", "title": "Казначейство FP&A", "x": 590, "y": 40, "color": "#0f172a"},
+        ]
+    }
+
+
+@router.put("/ibp/canvas")
+async def save_ibp_canvas_layout(payload: dict[str, Any], request: Request) -> dict[str, Any]:
+    """Persist visual node coordinates for Drag-and-Drop IBP architecture graph."""
+    _, repo, _, _ = _deps(request)
+    ws = _workspace_id(request)
+    nodes = payload.get("nodes", [])
+    clean_nodes = [
+        {
+            "id": str(n.get("id", ""))[:40],
+            "title": str(n.get("title", ""))[:80],
+            "x": float(n.get("x", 20)),
+            "y": float(n.get("y", 20)),
+            "color": str(n.get("color", "#2563eb"))[:24],
+        }
+        for n in nodes
+        if isinstance(n, dict) and n.get("id")
+    ]
+    out = {"nodes": clean_nodes}
+    repo.save_kv(f"ibp_canvas_{ws}", out)
+    return out
+
+
+# --- 1C:OData / ERP / SQL Connector with Column Field-Mapping ---
+
+
+async def _fetch_erp_rows(
+    settings: Settings,
+    source_type: str,
+    url_or_dsn: str,
+    query: str,
+    auth_header: str,
+    limit: int,
+) -> dict[str, Any]:
+    if source_type in ("1c_odata", "rest_json"):
+        target_url = url_or_dsn.strip()
+        if source_type == "1c_odata" and "$format=" not in target_url:
+            sep = "&" if "?" in target_url else "?"
+            target_url = f"{target_url}{sep}$format=json"
+        hdrs = {"Authorization": auth_header.strip()} if auth_header.strip() else None
+        return await fetch_http_json_table(
+            url=target_url,
+            limit=limit,
+            headers=hdrs,
+            allow_private=settings.allow_private_urls,
+        )
+    return await fetch_sql_table(
+        engine=source_type,
+        dsn=url_or_dsn,
+        query=query,
+        limit=limit,
+        allowed_sqlite_root=settings.allowed_sqlite_dir,
+    )
+
+
+@router.post("/integrations/erp/preview")
+async def preview_erp_source(req: ErpPreviewRequest, request: Request) -> dict[str, Any]:
+    """Connect to 1C:OData / REST / PostgreSQL / SQLite, preview rows & suggest field mapping."""
+    settings, _, _, _ = _deps(request)
+    table = await _fetch_erp_rows(
+        settings, req.source_type, req.url_or_dsn, req.query, req.auth_header, req.limit
+    )
+    return {
+        "source_type": req.source_type,
+        "columns": table["columns"],
+        "row_count": table["row_count"],
+        "sample_rows": table["rows"][:15],
+        "suggested_mapping": suggest_erp_column_mapping(table["columns"]),
+    }
+
+
+@router.post("/integrations/erp/import-dataset")
+async def import_erp_dataset(req: ErpImportDatasetRequest, request: Request) -> dict[str, Any]:
+    """Ingest external 1C / ERP / PostgreSQL rows into workspace via explicit field_mapping."""
+    settings, repo, _, _ = _deps(request)
+    ws = _workspace_id(request)
+    t0 = time.monotonic()
+    table = await _fetch_erp_rows(
+        settings, req.source_type, req.url_or_dsn, req.query, req.auth_header, 2000
+    )
+    ds, row_errors = rows_dicts_to_problem_dataset(
+        raw_rows=table["rows"],
+        dataset_name=req.dataset_name,
+        source_label=f"{req.source_type.upper()}",
+        mapping=req.field_mapping or None,
+    )
+    saved = repo.save_dataset(ds, workspace_id=ws)
+    repo.record_script_log(
+        script_code=f"ERP_{req.source_type.upper()}",
+        script_name=f"Коннектор {req.source_type.upper()} ({saved.name})",
+        category="import",
+        status="OK",
+        duration_sec=time.monotonic() - t0,
+        rows_processed=len(saved.jobs),
+        dataset_id=saved.id,
+        summary=f"Загружено {len(saved.jobs)} заказов, отклонено строк: {len(row_errors)}",
+        errors=row_errors,
+    )
+    return {"dataset": saved, "rejected_rows": len(row_errors)}

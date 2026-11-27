@@ -71,6 +71,9 @@
               <button data-jump="universal">
                 ∑ Конструктор бизнеса (HiGHS MILP)
               </button>
+              <button data-jump="hypercube">
+                🧊 N-D Кубы (Rolling) и Граф
+              </button>
             </div>
           </div>
 
@@ -94,6 +97,9 @@
               <button id="menu-http-open">
                 🌐 REST API / Веб-источник (JSON)
               </button>
+              <button id="menu-erp-open">
+                🔌 1C OData / ERP с маппингом полей
+              </button>
               <div class="menu-divider"></div>
               <div class="menu-section">Отправить / ИИ</div>
               <button id="menu-export-xlsx">
@@ -111,6 +117,12 @@
           <button class="menu-trigger" data-jump="dimensions">Измерения</button>
           <button class="menu-trigger" data-jump="multicube">Мультикуб</button>
           <button class="menu-trigger" data-jump="gantt">Визуализация</button>
+          <button class="menu-trigger" data-jump="universal">
+            Конструктор MILP
+          </button>
+          <button class="menu-trigger" data-jump="hypercube">
+            Кубы N-D и Граф
+          </button>
           <button class="menu-trigger" data-jump="d01">
             Центр аудита (D01.01)
           </button>
@@ -121,6 +133,35 @@
         class="sysbar-right"
         style="display: flex; gap: 8px; align-items: center"
       >
+        <select
+          id="ws-select"
+          class="ctrl-select small mono"
+          title="Изолированный тенант / бизнес-контур (X-Workspace-Id)"
+          style="
+            background: #1e293b;
+            color: #f8fafc;
+            border-color: #475569;
+            max-width: 170px;
+          "
+        >
+          <option value="default">default (Корпоративный)</option>
+        </select>
+        <button
+          id="btn-ws-new"
+          class="btn btn-outline small"
+          title="Создать изолированный воркспейс"
+          style="background: #334155; color: #f8fafc; border-color: #64748b"
+        >
+          + Контур
+        </button>
+        <button
+          id="btn-saas-arch"
+          class="btn btn-outline small"
+          title="Архитектура SaaS, Postgres DDL и Worker Queue"
+          style="background: #334155; color: #f8fafc; border-color: #64748b"
+        >
+          ⚙ SaaS/SQL
+        </button>
         <span class="sys-badge mono" id="auth-role-badge"
           >Роль: Гость/Лок.</span
         >
@@ -1730,6 +1771,369 @@
           </div>
         </div>
       </section>
+
+      <!-- 9. Лист: N-D Гиперкубы (Multi-Period Rolling) и Визуальный Граф Архитектуры -->
+      <section id="sheet-hypercube" class="sheet-panel">
+        <!-- Визуальный Drag-and-Drop Граф Архитектуры IBP -->
+        <div class="card" style="margin-bottom: 12px">
+          <div class="card-head">
+            <div>
+              <h2>
+                Интерактивный граф архитектуры компании (Drag-and-Drop IBP
+                Blueprint)
+              </h2>
+              <p class="card-sub">
+                Перетаскивайте контуры по полю, соединяйте узлы в цепочку
+                (Source → Target) и настраивайте коэффициенты каскада без JSON.
+              </p>
+            </div>
+            <div
+              style="
+                display: flex;
+                gap: 6px;
+                flex-wrap: wrap;
+                align-items: center;
+              "
+            >
+              <button id="btn-arch-add-node" class="btn btn-outline small">
+                + Блок
+              </button>
+              <button id="btn-arch-connect" class="btn btn-outline small">
+                🔗 Связать 2 узла
+              </button>
+              <button id="btn-arch-save" class="btn btn-charcoal small">
+                💾 Сохранить граф и связи
+              </button>
+              <button id="btn-arch-run-cascade" class="btn btn-primary small">
+                ▶ Запустить каскад с графа
+              </button>
+            </div>
+          </div>
+          <div
+            style="
+              display: grid;
+              grid-template-columns: 1fr 290px;
+              gap: 12px;
+              align-items: start;
+            "
+          >
+            <div id="ibp-arch-canvas" class="arch-canvas">
+              <svg id="ibp-arch-svg" class="arch-svg">
+                <defs>
+                  <marker
+                    id="arch-arrow"
+                    markerWidth="9"
+                    markerHeight="7"
+                    refX="8"
+                    refY="3.5"
+                    orient="auto"
+                  >
+                    <polygon points="0 0, 9 3.5, 0 7" fill="#2563eb" />
+                  </marker>
+                </defs>
+              </svg>
+            </div>
+            <div
+              id="arch-edge-inspector"
+              class="card"
+              style="margin: 0; padding: 10px; background: var(--surface-alt)"
+            >
+              <strong style="font-size: 12px">Инспектор выбранной связи</strong>
+              <p
+                id="arch-edge-hint"
+                class="muted"
+                style="font-size: 11px; margin: 4px 0 8px"
+              >
+                Нажмите на стрелку между блоками или кнопку «🔗 Связать 2 узла».
+              </p>
+              <div
+                id="arch-edge-form"
+                class="hidden"
+                style="display: flex; flex-direction: column; gap: 6px"
+              >
+                <div
+                  class="mono"
+                  id="arch-edge-title"
+                  style="font-size: 11.5px; font-weight: 700"
+                ></div>
+                <label class="muted" style="font-size: 11px"
+                  >Целевое ограничение</label
+                >
+                <input
+                  id="arch-edge-con"
+                  class="cell-edit"
+                  style="border: 1px solid var(--border); background: #fff"
+                />
+                <div
+                  style="
+                    display: grid;
+                    grid-template-columns: 1fr 1fr;
+                    gap: 6px;
+                  "
+                >
+                  <div>
+                    <label class="muted" style="font-size: 11px"
+                      >Множитель</label
+                    >
+                    <input
+                      id="arch-edge-mult"
+                      type="number"
+                      step="0.05"
+                      class="cell-edit"
+                      style="border: 1px solid var(--border); background: #fff"
+                    />
+                  </div>
+                  <div>
+                    <label class="muted" style="font-size: 11px">Сдвиг</label>
+                    <input
+                      id="arch-edge-off"
+                      type="number"
+                      step="1"
+                      class="cell-edit"
+                      style="border: 1px solid var(--border); background: #fff"
+                    />
+                  </div>
+                </div>
+                <div style="display: flex; gap: 6px; margin-top: 4px">
+                  <button
+                    id="btn-arch-edge-apply"
+                    class="btn btn-primary small"
+                    style="flex: 1"
+                  >
+                    Обновить
+                  </button>
+                  <button id="btn-arch-edge-del" class="btn btn-outline small">
+                    Удалить
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- N-D Multi-Period Hypercube Constructor -->
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2>
+                Многомерный конструктор гиперкубов N-D (Измерения × Периоды ×
+                Rolling Carryover)
+              </h2>
+              <p class="card-sub">
+                Создавайте справочники (SKU, Филиалы, Юрлица) и горизонт
+                (М1..М6), задавайте переходящие остатки
+                <span class="mono">STOCK[t] = STOCK[t-1] + IN - OUT</span> и
+                AST-формулы — движок развернёт разреженную матрицу HiGHS
+                автоматически.
+              </p>
+            </div>
+            <div
+              style="
+                display: flex;
+                gap: 6px;
+                flex-wrap: wrap;
+                align-items: center;
+              "
+            >
+              <select
+                id="hc-preset-select"
+                class="ctrl-select small"
+                style="min-width: 240px"
+              ></select>
+              <button id="btn-hc-load-preset" class="btn btn-outline small">
+                Загрузить пресет
+              </button>
+              <button id="btn-hc-save" class="btn btn-outline small">
+                💾 Сохранить куб
+              </button>
+              <button id="btn-hc-solve" class="btn btn-primary small">
+                ▶ Рассчитать (HiGHS N-D)
+              </button>
+              <button id="btn-hc-solve-async" class="btn btn-charcoal small">
+                ⚡ В очередь (Worker)
+              </button>
+            </div>
+          </div>
+
+          <div class="two-col" style="margin-bottom: 12px">
+            <div class="ctrl-grp">
+              <label for="hc-name">Название гиперкуба</label>
+              <input id="hc-name" class="ctrl-input small" />
+            </div>
+            <div
+              style="display: grid; grid-template-columns: 150px 1fr; gap: 8px"
+            >
+              <div class="ctrl-grp">
+                <label for="hc-sense">Цель</label>
+                <select id="hc-sense" class="ctrl-select small">
+                  <option value="maximize">Максимизация</option>
+                  <option value="minimize">Минимизация</option>
+                </select>
+              </div>
+              <div class="ctrl-grp">
+                <label for="hc-periods"
+                  >Периоды горизонта (через запятую)</label
+                >
+                <input
+                  id="hc-periods"
+                  class="ctrl-input small mono"
+                  value="М1, М2, М3, М4, М5, М6"
+                />
+              </div>
+            </div>
+          </div>
+
+          <div class="two-col" style="margin-bottom: 12px">
+            <div>
+              <div
+                style="
+                  display: flex;
+                  justify-content: space-between;
+                  align-items: center;
+                  margin-bottom: 6px;
+                "
+              >
+                <strong style="font-size: 12.5px"
+                  >Измерения куба (Dimensions)</strong
+                >
+                <button id="btn-hc-add-dim" class="btn btn-outline small">
+                  + Измерение
+                </button>
+              </div>
+              <div class="table-wrap" style="max-height: 170px">
+                <table class="grid-table">
+                  <thead>
+                    <tr>
+                      <th>ID</th>
+                      <th>Название</th>
+                      <th>Элементы (через запятую)</th>
+                      <th></th>
+                    </tr>
+                  </thead>
+                  <tbody id="hc-dims-tbody"></tbody>
+                </table>
+              </div>
+            </div>
+
+            <div>
+              <div
+                style="
+                  display: flex;
+                  justify-content: space-between;
+                  align-items: center;
+                  margin-bottom: 6px;
+                "
+              >
+                <strong style="font-size: 12.5px"
+                  >Правила и лимиты (Constraints)</strong
+                >
+                <button id="btn-hc-add-rule" class="btn btn-outline small">
+                  + Правило
+                </button>
+              </div>
+              <div class="table-wrap" style="max-height: 170px">
+                <table class="grid-table">
+                  <thead>
+                    <tr>
+                      <th>ID</th>
+                      <th>Масштаб</th>
+                      <th>Оп. / RHS</th>
+                      <th>Коэфф. JSON</th>
+                      <th></th>
+                    </tr>
+                  </thead>
+                  <tbody id="hc-rules-tbody"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+
+          <div style="margin-bottom: 12px">
+            <div
+              style="
+                display: flex;
+                justify-content: space-between;
+                align-items: center;
+                margin-bottom: 6px;
+              "
+            >
+              <strong style="font-size: 12.5px"
+                >Показатели, Rolling Balances &amp; Формулы AST
+                (Measures)</strong
+              >
+              <button id="btn-hc-add-measure" class="btn btn-outline small">
+                + Показатель
+              </button>
+            </div>
+            <div class="table-wrap" style="max-height: 220px">
+              <table class="grid-table">
+                <thead>
+                  <tr>
+                    <th>ID</th>
+                    <th>Название</th>
+                    <th>Тип</th>
+                    <th>LB .. UB</th>
+                    <th>Obj / Default</th>
+                    <th>Rolling (Приток / Отток / Нач.) или Формула</th>
+                    <th></th>
+                  </tr>
+                </thead>
+                <tbody id="hc-measures-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <!-- Solved N-D Results -->
+          <div
+            id="hc-results-box"
+            class="hidden"
+            style="border-top: 2px solid var(--border); padding-top: 12px"
+          >
+            <div
+              style="
+                display: flex;
+                gap: 10px;
+                align-items: center;
+                flex-wrap: wrap;
+                margin-bottom: 10px;
+              "
+            >
+              <span id="hc-res-status" class="tag tag-ok mono">OPTIMAL</span>
+              <strong id="hc-res-obj" class="mono"></strong>
+              <span
+                id="hc-res-meta"
+                class="muted mono"
+                style="font-size: 12px"
+              ></span>
+            </div>
+
+            <div class="two-col">
+              <div>
+                <h4 style="margin: 0 0 6px; font-size: 12.5px">
+                  Итоги по периодам (Rollup M1..MT)
+                </h4>
+                <div class="table-wrap" style="max-height: 240px">
+                  <table class="grid-table">
+                    <thead id="hc-rollup-head"></thead>
+                    <tbody id="hc-rollup-tbody"></tbody>
+                  </table>
+                </div>
+              </div>
+              <div>
+                <h4 style="margin: 0 0 6px; font-size: 12.5px">
+                  Разрез по срезам (Dimensions × Periods)
+                </h4>
+                <div class="table-wrap" style="max-height: 240px">
+                  <table class="grid-table">
+                    <thead id="hc-cells-head"></thead>
+                    <tbody id="hc-cells-tbody"></tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
     </main>
 
     <!-- Нижняя панель листов рабочей книги (как в Optimacros / Excel) -->
@@ -1752,6 +2156,7 @@
       <button class="wb-tab" data-sheet="universal">
         Конструктор бизнеса (MILP)
       </button>
+      <button class="wb-tab" data-sheet="hypercube">🧊 Кубы N-D и Граф</button>
     </footer>
 
     <!-- Модалка маппинга Excel/CSV -->
@@ -2091,6 +2496,134 @@ SELECT id, sku, family, base_duration_min, due_min, priority_weight, allowed_mac
             </button>
           </div>
         </div>
+      </div>
+    </div>
+
+    <!-- Модалка коннектора 1C OData / ERP / SQL с маппингом полей -->
+    <div id="erp-modal" class="modal-backdrop hidden">
+      <div class="modal-card wide">
+        <div class="card-head">
+          <div>
+            <h3>
+              Коннектор 1C:ERP (OData) / PostgreSQL / REST с маппингом полей
+            </h3>
+            <p class="card-sub">
+              Подключите внешний источник, проверьте авто-определение колонок и
+              сопоставьте поля в модель.
+            </p>
+          </div>
+          <button id="btn-close-erp" class="btn btn-outline small">
+            ✕ Закрыть
+          </button>
+        </div>
+        <div class="two-col" style="margin-bottom: 10px">
+          <div class="ctrl-grp">
+            <label for="erp-source-type">Тип источника</label>
+            <select id="erp-source-type" class="ctrl-select small">
+              <option value="1c_odata">
+                1C:Предприятие OData v3/v4 (JSON)
+              </option>
+              <option value="rest_json">REST API JSON</option>
+              <option value="postgresql">PostgreSQL (SELECT Read-Only)</option>
+              <option value="sqlite">SQLite (Read-Only Sandbox)</option>
+            </select>
+          </div>
+          <div class="ctrl-grp">
+            <label for="erp-dataset-name">Название модели</label>
+            <input
+              id="erp-dataset-name"
+              class="ctrl-input small"
+              value="Выгрузка из 1C / ERP"
+            />
+          </div>
+        </div>
+        <div class="ctrl-grp" style="margin-bottom: 8px">
+          <label for="erp-url-dsn"
+            >URL (1C OData / REST) или SQL DSN / Путь</label
+          >
+          <input
+            id="erp-url-dsn"
+            class="ctrl-input small mono"
+            placeholder="https://1c.company.ru/erp/odata/standard.odata/Catalog_Orders"
+          />
+        </div>
+        <div class="two-col" style="margin-bottom: 8px">
+          <div class="ctrl-grp">
+            <label for="erp-query">SQL запрос (для PostgreSQL / SQLite)</label>
+            <input
+              id="erp-query"
+              class="ctrl-input small mono"
+              value="SELECT * FROM jobs LIMIT 100"
+            />
+          </div>
+          <div class="ctrl-grp">
+            <label for="erp-auth-hdr"
+              >Authorization заголовок (Basic / Bearer, опц.)</label
+            >
+            <input
+              id="erp-auth-hdr"
+              type="password"
+              class="ctrl-input small mono"
+              placeholder="Bearer ... или Basic ..."
+            />
+          </div>
+        </div>
+        <div style="display: flex; gap: 8px; margin-bottom: 10px">
+          <button id="btn-erp-preview" class="btn btn-charcoal small">
+            🔍 Предпросмотр и авто-маппинг колонок
+          </button>
+          <button id="btn-erp-import" class="btn btn-primary small" disabled>
+            📥 Загрузить в активный воркспейс
+          </button>
+        </div>
+        <div id="erp-preview-box" class="hidden">
+          <div class="table-wrap" style="max-height: 200px; margin-bottom: 8px">
+            <table class="grid-table">
+              <thead>
+                <tr>
+                  <th>Колонка источника (1С / БД)</th>
+                  <th>Поле OptiForge</th>
+                  <th>Пример значения</th>
+                </tr>
+              </thead>
+              <tbody id="erp-map-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Модалка SaaS архитектуры, Postgres DDL и SSO -->
+    <div id="saas-modal" class="modal-backdrop hidden">
+      <div class="modal-card wide">
+        <div class="card-head">
+          <div>
+            <h3>
+              Enterprise SaaS Инфраструктура (Tenancy, Postgres DDL, Workers
+              &amp; SSO)
+            </h3>
+            <p class="card-sub">
+              Диагностика активного хранилища, пула воркеров, SSO-заголовка и
+              готовая схема миграции в PostgreSQL.
+            </p>
+          </div>
+          <button id="btn-close-saas" class="btn btn-outline small">
+            ✕ Закрыть
+          </button>
+        </div>
+        <pre
+          id="saas-arch-info"
+          class="mono"
+          style="
+            background: #0f172a;
+            color: #e2e8f0;
+            padding: 12px;
+            border-radius: 6px;
+            font-size: 11.5px;
+            overflow: auto;
+            max-height: 360px;
+          "
+        ></pre>
       </div>
     </div>
 

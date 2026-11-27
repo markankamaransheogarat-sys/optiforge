@@ -32,6 +32,9 @@ class Settings:
         if os.getenv("OPTIFORGE_ALLOWED_SQLITE_DIR")
         else None
     )
+    database_url: str = os.getenv("OPTIFORGE_DATABASE_URL", "")
+    sso_trusted_header: str = os.getenv("OPTIFORGE_SSO_HEADER", "")
+    sso_default_role: str = os.getenv("OPTIFORGE_SSO_ROLE", "analyst")
 
     def ensure_dirs(self) -> None:
         """Create required runtime directories if missing."""

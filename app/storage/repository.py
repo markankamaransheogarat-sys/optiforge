@@ -15,6 +15,7 @@ from pathlib import Path
 
 from app.domain.errors import DatasetValidationError, ResourceNotFoundError
 from app.domain.models import DatasetSummary, OptimizationResult, ProblemDataset
+from app.universal.hypercube import HypercubeModel, HypercubeSolveResponse
 from app.universal.models import (
     AuditTrailEntry,
     UniversalModel,
@@ -159,7 +160,36 @@ class OptiForgeRepository:
 
                 CREATE INDEX IF NOT EXISTS idx_audit_trail_created
                 ON audit_trail(created_at DESC);
+
+                CREATE TABLE IF NOT EXISTS workspaces (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS hypercubes (
+                    id TEXT PRIMARY KEY,
+                    workspace_id TEXT NOT NULL DEFAULT 'default',
+                    name TEXT NOT NULL,
+                    description TEXT NOT NULL DEFAULT '',
+                    payload_json TEXT NOT NULL,
+                    last_result_json TEXT,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
                 """
+            )
+            # Idempotent multi-tenant workspace column migrations for existing databases
+            for tbl in ("datasets", "universal_models"):
+                cols = {r["name"] for r in conn.execute(f"PRAGMA table_info({tbl})").fetchall()}
+                if "workspace_id" not in cols:
+                    conn.execute(
+                        f"ALTER TABLE {tbl} ADD COLUMN workspace_id TEXT NOT NULL DEFAULT 'default'"
+                    )
+            now = datetime.now(UTC).isoformat()
+            conn.execute(
+                "INSERT OR IGNORE INTO workspaces (id, name, created_at) VALUES (?, ?, ?)",
+                ("default", "Корпоративный контур (Default)", now),
             )
 
     def seed_presets(self, presets: list[ProblemDataset]) -> None:
@@ -183,7 +213,9 @@ class OptiForgeRepository:
                         ),
                     )
 
-    def save_dataset(self, dataset: ProblemDataset) -> ProblemDataset:
+    def save_dataset(
+        self, dataset: ProblemDataset, workspace_id: str = "default"
+    ) -> ProblemDataset:
         """Create or update a dataset and return it with assigned id."""
         ds_id = dataset.id or f"ds-{uuid.uuid4().hex[:10]}"
         saved = dataset.model_copy(update={"id": ds_id})
@@ -191,14 +223,15 @@ class OptiForgeRepository:
         with self._conn() as conn:
             conn.execute(
                 """
-                INSERT INTO datasets (id, name, description, payload_json, created_at)
-                VALUES (?, ?, ?, ?, ?)
+                INSERT INTO datasets (id, workspace_id, name, description, payload_json, created_at)
+                VALUES (?, ?, ?, ?, ?, ?)
                 ON CONFLICT(id) DO UPDATE SET
+                    workspace_id = excluded.workspace_id,
                     name = excluded.name,
                     description = excluded.description,
                     payload_json = excluded.payload_json
                 """,
-                (ds_id, saved.name, saved.description, saved.model_dump_json(), now),
+                (ds_id, workspace_id, saved.name, saved.description, saved.model_dump_json(), now),
             )
         return saved
 
@@ -212,12 +245,18 @@ class OptiForgeRepository:
             raise ResourceNotFoundError(f"Dataset '{dataset_id}' not found")
         return ProblemDataset.model_validate_json(row["payload_json"])
 
-    def list_datasets(self) -> list[DatasetSummary]:
+    def list_datasets(self, workspace_id: str | None = None) -> list[DatasetSummary]:
         """List all persisted datasets with summary metrics."""
         with self._conn() as conn:
-            rows = conn.execute(
-                "SELECT id, payload_json, created_at FROM datasets ORDER BY created_at DESC"
-            ).fetchall()
+            if workspace_id is not None:
+                rows = conn.execute(
+                    "SELECT id, payload_json, created_at FROM datasets WHERE workspace_id = ? ORDER BY created_at DESC",
+                    (workspace_id,),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT id, payload_json, created_at FROM datasets ORDER BY created_at DESC"
+                ).fetchall()
         summaries: list[DatasetSummary] = []
         for r in rows:
             ds = ProblemDataset.model_validate_json(r["payload_json"])
@@ -413,6 +452,7 @@ class OptiForgeRepository:
         *,
         actor: str = "planner@optiforge.local",
         bypass_lock: bool = False,
+        workspace_id: str = "default",
     ) -> UniversalModel:
         """Create or update a Universal Business Model in SQLite with lock & audit protection."""
         now = datetime.now(UTC).isoformat()
@@ -439,10 +479,11 @@ class OptiForgeRepository:
             conn.execute(
                 """
                 INSERT INTO universal_models
-                (id, domain_category, version_tag, name, description,
+                (id, workspace_id, domain_category, version_tag, name, description,
                  payload_json, last_result_json, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(id) DO UPDATE SET
+                    workspace_id=excluded.workspace_id,
                     domain_category=excluded.domain_category,
                     version_tag=excluded.version_tag,
                     name=excluded.name,
@@ -453,6 +494,7 @@ class OptiForgeRepository:
                 """,
                 (
                     model_id,
+                    workspace_id,
                     saved.domain_category,
                     saved.version_tag,
                     saved.name,
@@ -506,17 +548,29 @@ class OptiForgeRepository:
         )
         return model, last_res
 
-    def list_universal_models(self) -> list[UniversalModelSummary]:
+    def list_universal_models(self, workspace_id: str | None = None) -> list[UniversalModelSummary]:
         """List all persisted universal models ordered by most recently updated."""
         with self._conn() as conn:
-            rows = conn.execute(
-                """
-                SELECT id, domain_category, version_tag, name, description,
-                       payload_json, last_result_json, updated_at
-                FROM universal_models
-                ORDER BY updated_at DESC
-                """
-            ).fetchall()
+            if workspace_id is not None:
+                rows = conn.execute(
+                    """
+                    SELECT id, domain_category, version_tag, name, description,
+                           payload_json, last_result_json, updated_at
+                    FROM universal_models
+                    WHERE workspace_id = ?
+                    ORDER BY updated_at DESC
+                    """,
+                    (workspace_id,),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    """
+                    SELECT id, domain_category, version_tag, name, description,
+                           payload_json, last_result_json, updated_at
+                    FROM universal_models
+                    ORDER BY updated_at DESC
+                    """
+                ).fetchall()
         summaries: list[UniversalModelSummary] = []
         for row in rows:
             m = UniversalModel.model_validate_json(row["payload_json"])
@@ -748,3 +802,148 @@ class OptiForgeRepository:
                 (limit,),
             ).fetchall()
         return [AuditTrailEntry(**dict(r)) for r in rows]
+
+    # ---------- Multi-Tenant Workspaces & N-D Hypercubes ----------
+
+    def list_workspaces(self) -> list[dict[str, str]]:
+        """List all isolated workspaces (tenants / business units)."""
+        with self._conn() as conn:
+            rows = conn.execute(
+                "SELECT id, name, created_at FROM workspaces ORDER BY created_at ASC"
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def create_workspace(self, workspace_id: str, name: str) -> dict[str, str]:
+        """Create or rename an isolated workspace cleanly."""
+        clean_id = "".join(c for c in workspace_id.strip() if c.isalnum() or c in ("_", "-"))[:64]
+        if not clean_id:
+            raise DatasetValidationError("ID воркспейса должен содержать латинские буквы или цифры")
+        now = datetime.now(UTC).isoformat()
+        with self._conn() as conn:
+            conn.execute(
+                """
+                INSERT INTO workspaces (id, name, created_at) VALUES (?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET name = excluded.name
+                """,
+                (clean_id, name.strip() or clean_id, now),
+            )
+        return {"id": clean_id, "name": name.strip() or clean_id, "created_at": now}
+
+    def save_hypercube(
+        self,
+        cube: HypercubeModel,
+        last_result: HypercubeSolveResponse | None = None,
+        *,
+        actor: str = "planner@optiforge.local",
+    ) -> HypercubeModel:
+        """Persist an N-dimensional hypercube blueprint & optional solve result."""
+        now = datetime.now(UTC).isoformat()
+        cid = cube.id or f"cube-{uuid.uuid4().hex[:10]}"
+        saved = cube.model_copy(update={"id": cid})
+        res_json = last_result.model_dump_json() if last_result is not None else None
+        with self._conn() as conn:
+            existing = conn.execute(
+                "SELECT created_at, last_result_json FROM hypercubes WHERE id = ?",
+                (cid,),
+            ).fetchone()
+            created_at = existing["created_at"] if existing else now
+            if res_json is None and existing is not None:
+                res_json = existing["last_result_json"]
+            conn.execute(
+                """
+                INSERT INTO hypercubes
+                (id, workspace_id, name, description, payload_json, last_result_json, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    workspace_id=excluded.workspace_id,
+                    name=excluded.name,
+                    description=excluded.description,
+                    payload_json=excluded.payload_json,
+                    last_result_json=COALESCE(excluded.last_result_json, hypercubes.last_result_json),
+                    updated_at=excluded.updated_at
+                """,
+                (
+                    cid,
+                    saved.workspace_id,
+                    saved.name,
+                    saved.description,
+                    saved.model_dump_json(),
+                    res_json,
+                    created_at,
+                    now,
+                ),
+            )
+            conn.execute(
+                """
+                INSERT INTO audit_trail (entity_type, entity_id, actor, action, field, old_value, new_value, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    "hypercube",
+                    cid,
+                    actor,
+                    "UPDATE_CUBE" if existing else "CREATE_CUBE",
+                    saved.name,
+                    "—",
+                    f"{len(saved.dimensions)}D × {len(saved.periods)} пер. ({len(saved.measures)} показ.)",
+                    now,
+                ),
+            )
+        return saved
+
+    def get_hypercube(self, cube_id: str) -> tuple[HypercubeModel, HypercubeSolveResponse | None]:
+        """Fetch saved HypercubeModel and its last solve snapshot."""
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT payload_json, last_result_json FROM hypercubes WHERE id = ?",
+                (cube_id,),
+            ).fetchone()
+        if row is None:
+            raise ResourceNotFoundError(f"Гиперкуб '{cube_id}' не найден")
+        cube = HypercubeModel.model_validate_json(row["payload_json"])
+        res = (
+            HypercubeSolveResponse.model_validate_json(row["last_result_json"])
+            if row["last_result_json"]
+            else None
+        )
+        return cube, res
+
+    def list_hypercubes(self, workspace_id: str | None = None) -> list[dict[str, str | int]]:
+        """List saved multi-dimensional hypercubes scoped optionally by workspace."""
+        with self._conn() as conn:
+            if workspace_id is not None:
+                rows = conn.execute(
+                    "SELECT id, workspace_id, name, description, payload_json, updated_at FROM hypercubes WHERE workspace_id = ? ORDER BY updated_at DESC",
+                    (workspace_id,),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT id, workspace_id, name, description, payload_json, updated_at FROM hypercubes ORDER BY updated_at DESC"
+                ).fetchall()
+        out: list[dict[str, str | int]] = []
+        for r in rows:
+            c = HypercubeModel.model_validate_json(r["payload_json"])
+            out.append(
+                {
+                    "id": r["id"],
+                    "workspace_id": r["workspace_id"],
+                    "name": r["name"],
+                    "description": r["description"],
+                    "dimensions_count": len(c.dimensions),
+                    "periods_count": len(c.periods),
+                    "measures_count": len(c.measures),
+                    "updated_at": r["updated_at"],
+                }
+            )
+        return out
+
+    @staticmethod
+    def get_postgres_migration_ddl() -> str:
+        """Return PostgreSQL production SaaS migration DDL equivalent for OptiForge schema."""
+        return (
+            "CREATE TABLE IF NOT EXISTS workspaces (id VARCHAR(64) PRIMARY KEY, name TEXT NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW());\n"
+            "CREATE TABLE IF NOT EXISTS datasets (id VARCHAR(64) PRIMARY KEY, workspace_id VARCHAR(64) NOT NULL DEFAULT 'default', name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', payload_json JSONB NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW());\n"
+            "CREATE TABLE IF NOT EXISTS universal_models (id VARCHAR(64) PRIMARY KEY, workspace_id VARCHAR(64) NOT NULL DEFAULT 'default', domain_category VARCHAR(32) NOT NULL, version_tag VARCHAR(64) NOT NULL, name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', payload_json JSONB NOT NULL, last_result_json JSONB, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW());\n"
+            "CREATE TABLE IF NOT EXISTS hypercubes (id VARCHAR(64) PRIMARY KEY, workspace_id VARCHAR(64) NOT NULL DEFAULT 'default', name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', payload_json JSONB NOT NULL, last_result_json JSONB, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW());\n"
+            "CREATE TABLE IF NOT EXISTS audit_trail (id BIGSERIAL PRIMARY KEY, entity_type VARCHAR(32) NOT NULL, entity_id VARCHAR(64) NOT NULL, actor VARCHAR(128) NOT NULL, action VARCHAR(32) NOT NULL, field TEXT NOT NULL DEFAULT '', old_value TEXT NOT NULL DEFAULT '', new_value TEXT NOT NULL DEFAULT '', created_at TIMESTAMPTZ NOT NULL DEFAULT NOW());"
+        )

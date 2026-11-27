@@ -158,29 +158,54 @@ async def fetch_http_json_table(
     *,
     url: str,
     limit: int = 2000,
+    headers: dict[str, str] | None = None,
+    allow_private: bool = False,
 ) -> dict[str, Any]:
-    """Fetch a JSON array (or {data/items: [...]}) from an external REST endpoint."""
-    safe_url = _validate_http_url(url)
+    """Fetch a JSON array (or OData {value: [...]}/{data/items: [...]}) from REST/1C OData."""
+    safe_url = validate_http_url(url, allow_private=allow_private)
+    req_headers = {"Accept": "application/json", **(headers or {})}
     try:
         async with httpx.AsyncClient(timeout=12.0, follow_redirects=False) as client:
-            resp = await client.get(safe_url)
+            resp = await client.get(safe_url, headers=req_headers)
             resp.raise_for_status()
             payload = resp.json()
     except Exception as exc:
-        raise OptiForgeError(f"Ошибка запроса к REST-источнику: {exc}") from exc
+        raise OptiForgeError(f"Ошибка запроса к REST/OData-источнику: {exc}") from exc
 
     if isinstance(payload, dict):
-        for key in ("data", "items", "rows", "orders", "jobs", "results"):
+        for key in ("value", "data", "items", "rows", "orders", "jobs", "results"):
             if isinstance(payload.get(key), list):
                 payload = payload[key]
                 break
 
     if not isinstance(payload, list) or not all(isinstance(r, dict) for r in payload):
-        raise SchemaImportError("REST API должен возвращать массив JSON-объектов")
+        raise SchemaImportError("REST/OData API должен возвращать массив JSON-объектов")
 
     rows = payload[:limit]
     cols = list(rows[0].keys()) if rows else []
     return {"columns": cols, "rows": rows, "row_count": len(rows)}
+
+
+def suggest_erp_column_mapping(columns: list[str]) -> dict[str, str]:
+    """Auto-suggest canonical OptiForge column mappings from 1C / PostgreSQL / REST headers."""
+    suggestions: dict[str, str] = {}
+    for col in columns:
+        norm = _normalize_header(col)
+        if norm and norm != col:
+            suggestions[col] = norm
+        elif col in (
+            "id",
+            "sku",
+            "family",
+            "base_duration_min",
+            "release_min",
+            "due_min",
+            "priority_weight",
+            "material_id",
+            "material_qty",
+        ):
+            suggestions[col] = col
+    return suggestions
 
 
 def rows_dicts_to_problem_dataset(

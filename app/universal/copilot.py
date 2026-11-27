@@ -408,7 +408,14 @@ def build_model_from_prompt(
             except Exception:
                 pass  # Safely fall back to autonomous semantic model builder
 
-    # Autonomous Semantic + Numeric Extractor (works with 0 API keys)
+    # 1.5 Autonomous NLP-to-MILP Mathematical Formula Compiler (Zero API keys!)
+    from app.universal.nl_compiler import compile_natural_language_model
+
+    nl_model = compile_natural_language_model(req.prompt, req.domain_category)
+    if nl_model is not None:
+        return nl_model, "autonomous_nl_compiler"
+
+    # 2. Autonomous Semantic + Numeric Template Extractor (fallback)
     text = req.prompt.lower()
     templates = {t.domain_category: t for t in list_universal_templates()}
 

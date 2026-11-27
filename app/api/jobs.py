@@ -154,6 +154,7 @@ class OptimizationJobManager:
         self.repo = repo
         self.policy = policy
         self.jobs: dict[str, ActiveJobState] = {}
+        self.universal_jobs: dict[str, dict[str, Any]] = {}
 
     def _publish(self, state: ActiveJobState, event: dict[str, Any]) -> None:
         state.events.append(event)
@@ -258,3 +259,51 @@ class OptimizationJobManager:
         finally:
             if q in state.subscribers:
                 state.subscribers.remove(q)
+
+    def submit_universal_job(
+        self,
+        *,
+        kind: str,
+        workspace_id: str,
+        fn: Any,
+    ) -> dict[str, Any]:
+        """Queue a heavy Universal MILP / Hypercube computation on the background worker pool."""
+        from datetime import UTC, datetime
+
+        job_id = f"ujob-{uuid.uuid4().hex[:10]}"
+        rec: dict[str, Any] = {
+            "job_id": job_id,
+            "kind": kind,
+            "workspace_id": workspace_id,
+            "status": "QUEUED",
+            "created_at": datetime.now(UTC).isoformat(),
+            "finished_at": None,
+            "result": None,
+            "error": None,
+        }
+        self.universal_jobs[job_id] = rec
+
+        async def _worker() -> None:
+            rec["status"] = "RUNNING"
+            try:
+                out = await asyncio.to_thread(fn)
+                rec["result"] = out.model_dump() if hasattr(out, "model_dump") else out
+                rec["status"] = "COMPLETED"
+            except Exception as exc:
+                rec["status"] = "FAILED"
+                rec["error"] = str(exc)
+            finally:
+                rec["finished_at"] = datetime.now(UTC).isoformat()
+
+        asyncio.create_task(_worker())
+        return {
+            "job_id": job_id,
+            "kind": kind,
+            "workspace_id": workspace_id,
+            "status": rec["status"],
+            "created_at": rec["created_at"],
+        }
+
+    def get_universal_job(self, job_id: str) -> dict[str, Any] | None:
+        """Retrieve status & payload for a queued Universal / Hypercube worker job."""
+        return self.universal_jobs.get(job_id)

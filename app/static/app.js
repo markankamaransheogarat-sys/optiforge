@@ -174,9 +174,13 @@ function familyColorMap(operations) {
 
 async function apiFetch(url, options = {}) {
   const token = localStorage.getItem("optiforge_api_token") || "";
+  const ws = localStorage.getItem("optiforge_workspace_id") || "default";
   const mergedHeaders = { ...(options.headers || {}) };
   if (token && !mergedHeaders.Authorization) {
     mergedHeaders.Authorization = `Bearer ${token}`;
+  }
+  if (!mergedHeaders["X-Workspace-Id"]) {
+    mergedHeaders["X-Workspace-Id"] = ws;
   }
   const res = await fetch(url, { ...options, headers: mergedHeaders });
   if (!res.ok) {

@@ -644,6 +644,750 @@
     refreshAuthStatus();
     loadDriverTree(false);
     loadAuditTrail();
+    loadWorkspaces();
+    loadHypercubePresets();
+    loadArchCanvas();
+
+    // ---------- 9. Multi-Tenant Workspaces & SaaS Architecture ----------
+    byId("ws-select")?.addEventListener("change", async (e) => {
+      const ws = e.target.value || "default";
+      localStorage.setItem("optiforge_workspace_id", ws);
+      toast(`Переключён воркспейс: ${ws}`);
+      if (typeof loadDatasets === "function") await loadDatasets();
+      if (typeof loadCockpit === "function") await loadCockpit();
+      await loadDriverTree(true);
+      await loadArchCanvas();
+    });
+
+    byId("btn-ws-new")?.addEventListener("click", async () => {
+      const rawId = window.prompt(
+        "ID нового контура (латиница/цифры, например factory_ural):",
+        "ural_plant",
+      );
+      if (!rawId) return;
+      const rawName = window.prompt("Название бизнес-контура:", rawId);
+      try {
+        const created = await apiFetch("/api/workspaces", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ id: rawId, name: rawName || rawId }),
+        });
+        localStorage.setItem("optiforge_workspace_id", created.id);
+        await loadWorkspaces();
+        if (typeof loadDatasets === "function") await loadDatasets();
+        if (typeof loadCockpit === "function") await loadCockpit();
+        toast(`Создан и выбран контур «${created.name}»`);
+      } catch (err) {
+        toast(err.message, "err");
+      }
+    });
+
+    byId("btn-saas-arch")?.addEventListener("click", async () => {
+      try {
+        const info = await apiFetch("/api/system/architecture");
+        const pre = byId("saas-arch-info");
+        if (pre) {
+          pre.textContent =
+            `Active Storage:   ${info.storage_active}\n` +
+            `Postgres DSN:     ${info.database_url_configured ? "CONFIGURED" : "Not configured (using SQLite WAL)"}\n` +
+            `SSO Header Hook:  ${info.sso_enabled ? info.sso_header : "Disabled (Bearer / Session RBAC)"}\n` +
+            `Workspaces Count: ${info.workspaces_count}\n` +
+            `Worker Pool Max:  ${info.max_workers} threads/processes\n` +
+            `Async Queue Jobs: ${info.queued_universal_jobs}\n\n` +
+            `--- PostgreSQL SaaS Migration DDL ---\n${info.postgres_ddl}`;
+        }
+        byId("saas-modal")?.classList.remove("hidden");
+      } catch (err) {
+        toast(err.message, "err");
+      }
+    });
+    byId("btn-close-saas")?.addEventListener("click", () =>
+      byId("saas-modal")?.classList.add("hidden"),
+    );
+
+    // ---------- 10. Visual Drag-and-Drop IBP Architecture Canvas ----------
+    byId("btn-arch-add-node")?.addEventListener("click", () => {
+      const title = window.prompt(
+        "Название нового блока контура:",
+        "Новый цех / Регион",
+      );
+      if (!title) return;
+      archNodes.push({
+        id: `custom_${archNodes.length + 1}`,
+        title: title.trim(),
+        x: 60 + (archNodes.length % 4) * 140,
+        y: 80 + (archNodes.length % 2) * 140,
+        color: "#4f46e5",
+      });
+      renderArchCanvas();
+    });
+
+    byId("btn-arch-connect")?.addEventListener("click", () => {
+      archConnectMode = !archConnectMode;
+      archConnectSrc = null;
+      const btn = byId("btn-arch-connect");
+      if (btn) btn.classList.toggle("btn-primary", archConnectMode);
+      toast(
+        archConnectMode
+          ? "Режим связи: нажмите сначала на блок-источник, затем на блок-приёмник"
+          : "Режим связывания выключен",
+      );
+      renderArchCanvas();
+    });
+
+    byId("btn-arch-edge-apply")?.addEventListener("click", () => {
+      if (selectedEdgeIdx < 0 || !ibpLinks[selectedEdgeIdx]) return;
+      ibpLinks[selectedEdgeIdx].target_constraint_id =
+        byId("arch-edge-con").value.trim() || "CAP_MAIN";
+      ibpLinks[selectedEdgeIdx].multiplier =
+        Number(byId("arch-edge-mult").value) || 0;
+      ibpLinks[selectedEdgeIdx].offset =
+        Number(byId("arch-edge-off").value) || 0;
+      redrawArchEdges();
+      toast("Параметры связи обновлены");
+    });
+
+    byId("btn-arch-edge-del")?.addEventListener("click", () => {
+      if (selectedEdgeIdx < 0 || !ibpLinks[selectedEdgeIdx]) return;
+      ibpLinks.splice(selectedEdgeIdx, 1);
+      selectedEdgeIdx = -1;
+      byId("arch-edge-form")?.classList.add("hidden");
+      redrawArchEdges();
+      toast("Связь удалена с графа");
+    });
+
+    byId("btn-arch-save")?.addEventListener("click", async () => {
+      try {
+        await apiFetch("/api/ibp/canvas", {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ nodes: archNodes }),
+        });
+        ibpLinks = await apiFetch("/api/ibp/links", {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(ibpLinks),
+        });
+        toast(
+          `Сохранено ${archNodes.length} блоков и ${ibpLinks.length} связей IBP`,
+        );
+      } catch (err) {
+        toast(err.message, "err");
+      }
+    });
+
+    byId("btn-arch-run-cascade")?.addEventListener("click", async () => {
+      if (typeof switchSheet === "function") switchSheet("cockpit");
+      byId("btn-run-cascade")?.click();
+    });
+
+    // ---------- 11. N-D Hypercube Constructor & Worker Queue ----------
+    byId("btn-hc-load-preset")?.addEventListener("click", () => {
+      const idx = Number(byId("hc-preset-select")?.value) || 0;
+      if (hcPresets[idx]) {
+        activeCube = JSON.parse(JSON.stringify(hcPresets[idx]));
+        renderHypercubeEditor();
+        toast(`Загружен гиперкуб «${activeCube.name}»`);
+      }
+    });
+
+    byId("btn-hc-add-dim")?.addEventListener("click", () => {
+      if (!activeCube) return;
+      activeCube.dimensions.push({
+        id: `DIM_${activeCube.dimensions.length + 1}`,
+        name: `Измерение ${activeCube.dimensions.length + 1}`,
+        members: ["Группа А", "Группа Б"],
+      });
+      renderHypercubeEditor();
+    });
+
+    byId("btn-hc-add-measure")?.addEventListener("click", () => {
+      if (!activeCube) return;
+      activeCube.measures.push({
+        id: `M_${activeCube.measures.length + 1}`,
+        name: `Показатель ${activeCube.measures.length + 1}`,
+        kind: "decision",
+        var_type: "continuous",
+        unit: "ед.",
+        lower_bound: 0,
+        upper_bound: 1000,
+        obj_coeff: 1,
+        default_value: 0,
+        inflow_measure: null,
+        outflow_measure: null,
+        initial_stock: {},
+        formula_expr: "",
+      });
+      renderHypercubeEditor();
+    });
+
+    byId("btn-hc-add-rule")?.addEventListener("click", () => {
+      if (!activeCube) return;
+      const firstM = activeCube.measures[0]?.id || "PROD";
+      activeCube.constraints.push({
+        id: `RULE_${activeCube.constraints.length + 1}`,
+        name: `Ограничение ${activeCube.constraints.length + 1}`,
+        scope: "sum_across_slices_per_period",
+        operator: "<=",
+        rhs: 500,
+        coefficients: { [firstM]: 1 },
+      });
+      renderHypercubeEditor();
+    });
+
+    byId("btn-hc-solve")?.addEventListener("click", () =>
+      solveHypercube(false),
+    );
+    byId("btn-hc-save")?.addEventListener("click", () => solveHypercube(true));
+    byId("btn-hc-solve-async")?.addEventListener("click", solveHypercubeAsync);
+
+    // ---------- 12. 1C:ERP / OData / SQL Field-Mapper Modal ----------
+    byId("menu-erp-open")?.addEventListener("click", () => {
+      byId("erp-modal")?.classList.remove("hidden");
+    });
+    byId("btn-close-erp")?.addEventListener("click", () => {
+      byId("erp-modal")?.classList.add("hidden");
+    });
+    byId("btn-erp-preview")?.addEventListener("click", previewErpSource);
+    byId("btn-erp-import")?.addEventListener("click", importErpDataset);
+  }
+
+  // ---------- Workspace Helpers ----------
+  async function loadWorkspaces() {
+    const sel = byId("ws-select");
+    if (!sel) return;
+    try {
+      const list = await apiFetch("/api/workspaces");
+      const cur = localStorage.getItem("optiforge_workspace_id") || "default";
+      sel.innerHTML = list
+        .map(
+          (w) =>
+            `<option value="${esc(w.id)}" ${w.id === cur ? "selected" : ""}>${esc(w.id)} (${esc(w.name)})</option>`,
+        )
+        .join("");
+    } catch {
+      /* ignore */
+    }
+  }
+
+  // ---------- Visual Architecture Drag-and-Drop Canvas Helpers ----------
+  let archNodes = [];
+  let archConnectMode = false;
+  let archConnectSrc = null;
+  let selectedEdgeIdx = -1;
+
+  async function loadArchCanvas() {
+    try {
+      const [canvasRes, linksRes] = await Promise.all([
+        apiFetch("/api/ibp/canvas"),
+        apiFetch("/api/ibp/links"),
+      ]);
+      archNodes = canvasRes.nodes || [];
+      ibpLinks = linksRes || [];
+      renderArchCanvas();
+    } catch {
+      /* ignore */
+    }
+  }
+
+  function redrawArchEdges() {
+    const svg = byId("ibp-arch-svg");
+    if (!svg) return;
+    svg.querySelectorAll("path.arch-edge").forEach((el) => el.remove());
+
+    const byIdMap = {};
+    for (const n of archNodes) byIdMap[n.id] = n;
+
+    ibpLinks.forEach((lk, idx) => {
+      const s = byIdMap[lk.source_domain];
+      const t = byIdMap[lk.target_domain];
+      if (!s || !t) return;
+      const x1 = s.x + 205;
+      const y1 = s.y + 34;
+      const x2 = t.x;
+      const y2 = t.y + 34;
+      const dx = Math.max(45, Math.abs(x2 - x1) * 0.45);
+      const d = `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`;
+
+      const path = document.createElementNS(
+        "http://www.w3.org/2000/svg",
+        "path",
+      );
+      path.setAttribute("d", d);
+      path.setAttribute(
+        "class",
+        `arch-edge ${idx === selectedEdgeIdx ? "active" : ""}`,
+      );
+      path.setAttribute("marker-end", "url(#arch-arrow)");
+      path.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        selectedEdgeIdx = idx;
+        byId("arch-edge-form")?.classList.remove("hidden");
+        byId("arch-edge-title").textContent =
+          `${lk.source_domain} → ${lk.target_domain}`;
+        byId("arch-edge-con").value = lk.target_constraint_id || "";
+        byId("arch-edge-mult").value = lk.multiplier ?? 1;
+        byId("arch-edge-off").value = lk.offset ?? 0;
+        redrawArchEdges();
+      });
+      svg.appendChild(path);
+    });
+  }
+
+  function renderArchCanvas() {
+    const canvas = byId("ibp-arch-canvas");
+    if (!canvas) return;
+    canvas.querySelectorAll(".arch-node").forEach((el) => el.remove());
+
+    archNodes.forEach((node) => {
+      const el = document.createElement("div");
+      el.className = `arch-node ${archConnectSrc === node.id ? "selected-src" : ""}`;
+      el.style.left = `${node.x}px`;
+      el.style.top = `${node.y}px`;
+      el.innerHTML = `
+        <div class="arch-node-head" style="background:${esc(node.color || "#2563eb")}">
+          <span>${esc(node.title)}</span>
+          <span class="mono" style="opacity:0.85;font-size:10px">${esc(node.id)}</span>
+        </div>
+        <div class="arch-node-body">
+          <span>Перетащите блок</span>
+          <span class="tag mono" style="font-size:10px">Node</span>
+        </div>
+      `;
+
+      el.addEventListener("pointerdown", (ev) => {
+        if (archConnectMode) {
+          ev.stopPropagation();
+          if (!archConnectSrc) {
+            archConnectSrc = node.id;
+            renderArchCanvas();
+          } else if (archConnectSrc !== node.id) {
+            ibpLinks.push({
+              id: `L_${archConnectSrc.toUpperCase()}_${node.id.toUpperCase()}`,
+              name: `${archConnectSrc} → ${node.id}`,
+              source_domain: archConnectSrc,
+              source_metric: "sum_vars",
+              target_domain: node.id,
+              target_constraint_id: "CAP_MAIN",
+              multiplier: 1.0,
+              offset: 0.0,
+            });
+            archConnectSrc = null;
+            archConnectMode = false;
+            byId("btn-arch-connect")?.classList.remove("btn-primary");
+            selectedEdgeIdx = ibpLinks.length - 1;
+            renderArchCanvas();
+            toast("Создана новая связь IBP (нажмите 💾 Сохранить граф)");
+          }
+          return;
+        }
+
+        const startX = ev.clientX;
+        const startY = ev.clientY;
+        const origX = node.x;
+        const origY = node.y;
+        const moveFn = (me) => {
+          node.x = Math.max(8, Math.min(760, origX + (me.clientX - startX)));
+          node.y = Math.max(8, Math.min(280, origY + (me.clientY - startY)));
+          el.style.left = `${node.x}px`;
+          el.style.top = `${node.y}px`;
+          redrawArchEdges();
+        };
+        const upFn = () => {
+          window.removeEventListener("pointermove", moveFn);
+          window.removeEventListener("pointerup", upFn);
+        };
+        window.addEventListener("pointermove", moveFn);
+        window.addEventListener("pointerup", upFn);
+      });
+
+      canvas.appendChild(el);
+    });
+
+    redrawArchEdges();
+  }
+
+  // ---------- N-D Hypercube Constructor Helpers ----------
+  let hcPresets = [];
+  let activeCube = null;
+
+  async function loadHypercubePresets() {
+    try {
+      hcPresets = await apiFetch("/api/hypercubes/presets");
+      const sel = byId("hc-preset-select");
+      if (sel && hcPresets.length) {
+        sel.innerHTML = hcPresets
+          .map((p, i) => `<option value="${i}">${esc(p.name)}</option>`)
+          .join("");
+        if (!activeCube) {
+          activeCube = JSON.parse(JSON.stringify(hcPresets[0]));
+          renderHypercubeEditor();
+        }
+      }
+    } catch {
+      /* ignore */
+    }
+  }
+
+  function syncCubeHeaderFromDom() {
+    if (!activeCube) return;
+    activeCube.name = byId("hc-name")?.value.trim() || activeCube.name;
+    activeCube.sense = byId("hc-sense")?.value || "maximize";
+    const pRaw = byId("hc-periods")?.value || "";
+    const pArr = pRaw
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (pArr.length) activeCube.periods = pArr;
+  }
+
+  function renderHypercubeEditor() {
+    if (!activeCube) return;
+    if (byId("hc-name")) byId("hc-name").value = activeCube.name;
+    if (byId("hc-sense")) byId("hc-sense").value = activeCube.sense;
+    if (byId("hc-periods"))
+      byId("hc-periods").value = (activeCube.periods || []).join(", ");
+
+    const dimsTb = byId("hc-dims-tbody");
+    if (dimsTb) {
+      dimsTb.innerHTML = (activeCube.dimensions || [])
+        .map(
+          (d, idx) => `
+          <tr>
+            <td><input class="cell-edit mono" data-hd-i="${idx}" data-hd-f="id" value="${esc(d.id)}" /></td>
+            <td><input class="cell-edit" data-hd-i="${idx}" data-hd-f="name" value="${esc(d.name)}" /></td>
+            <td><input class="cell-edit" data-hd-i="${idx}" data-hd-f="members" value="${esc((d.members || []).join(", "))}" /></td>
+            <td><button class="btn btn-outline small" data-hd-del="${idx}">✕</button></td>
+          </tr>
+        `,
+        )
+        .join("");
+      dimsTb.querySelectorAll("input").forEach((inp) =>
+        inp.addEventListener("change", () => {
+          const d = activeCube.dimensions[Number(inp.dataset.hdI)];
+          const f = inp.dataset.hdF;
+          if (f === "members") {
+            d.members = inp.value
+              .split(",")
+              .map((s) => s.trim())
+              .filter(Boolean);
+          } else {
+            d[f] = inp.value.trim();
+          }
+        }),
+      );
+      dimsTb.querySelectorAll("[data-hd-del]").forEach((btn) =>
+        btn.addEventListener("click", () => {
+          activeCube.dimensions.splice(Number(btn.dataset.hdDel), 1);
+          renderHypercubeEditor();
+        }),
+      );
+    }
+
+    const rulesTb = byId("hc-rules-tbody");
+    if (rulesTb) {
+      rulesTb.innerHTML = (activeCube.constraints || [])
+        .map(
+          (c, idx) => `
+          <tr>
+            <td><input class="cell-edit mono" data-hr-i="${idx}" data-hr-f="id" value="${esc(c.id)}" /></td>
+            <td>
+              <select class="cell-edit" data-hr-i="${idx}" data-hr-f="scope">
+                <option value="sum_across_slices_per_period" ${c.scope === "sum_across_slices_per_period" ? "selected" : ""}>Σ срезов в период</option>
+                <option value="per_slice_period" ${c.scope === "per_slice_period" ? "selected" : ""}>Каждая ячейка</option>
+                <option value="sum_all" ${c.scope === "sum_all" ? "selected" : ""}>Σ за весь горизонт</option>
+              </select>
+            </td>
+            <td style="display:flex;gap:3px;">
+              <select class="cell-edit" style="min-width:50px" data-hr-i="${idx}" data-hr-f="operator">
+                <option value="<=" ${c.operator === "<=" ? "selected" : ""}>&lt;=</option>
+                <option value=">=" ${c.operator === ">=" ? "selected" : ""}>&gt;=</option>
+                <option value="==" ${c.operator === "==" ? "selected" : ""}>==</option>
+              </select>
+              <input type="number" step="0.1" class="cell-edit mono" style="min-width:65px" data-hr-i="${idx}" data-hr-f="rhs" value="${c.rhs}" />
+            </td>
+            <td><input class="cell-edit mono" data-hr-i="${idx}" data-hr-f="coefficients" value="${esc(JSON.stringify(c.coefficients || {}))}" /></td>
+            <td><button class="btn btn-outline small" data-hr-del="${idx}">✕</button></td>
+          </tr>
+        `,
+        )
+        .join("");
+      rulesTb.querySelectorAll("input,select").forEach((inp) =>
+        inp.addEventListener("change", () => {
+          const r = activeCube.constraints[Number(inp.dataset.hrI)];
+          const f = inp.dataset.hrF;
+          if (f === "rhs") r.rhs = Number(inp.value) || 0;
+          else if (f === "coefficients") {
+            try {
+              r.coefficients = JSON.parse(inp.value);
+            } catch {
+              toast("Некорректный JSON коэффициентов", "err");
+            }
+          } else r[f] = inp.value;
+        }),
+      );
+      rulesTb.querySelectorAll("[data-hr-del]").forEach((btn) =>
+        btn.addEventListener("click", () => {
+          activeCube.constraints.splice(Number(btn.dataset.hrDel), 1);
+          renderHypercubeEditor();
+        }),
+      );
+    }
+
+    const measTb = byId("hc-measures-tbody");
+    if (measTb) {
+      measTb.innerHTML = (activeCube.measures || [])
+        .map((m, idx) => {
+          const extra =
+            m.kind === "formula"
+              ? `<input class="cell-edit mono" data-hm-i="${idx}" data-hm-f="formula_expr" value="${esc(m.formula_expr || "")}" placeholder="SALES * 85 - PROD * 42" />`
+              : m.kind === "rolling_stock"
+                ? `<span class="mono muted" style="font-size:11px">IN:${esc(m.inflow_measure || "—")} / OUT:${esc(m.outflow_measure || "—")} / нач:${esc(JSON.stringify(m.initial_stock || {}))}</span>`
+                : "—";
+          return `
+            <tr>
+              <td><input class="cell-edit mono" data-hm-i="${idx}" data-hm-f="id" value="${esc(m.id)}" /></td>
+              <td><input class="cell-edit" data-hm-i="${idx}" data-hm-f="name" value="${esc(m.name)}" /></td>
+              <td>
+                <select class="cell-edit" data-hm-i="${idx}" data-hm-f="kind">
+                  <option value="decision" ${m.kind === "decision" ? "selected" : ""}>decision</option>
+                  <option value="rolling_stock" ${m.kind === "rolling_stock" ? "selected" : ""}>rolling_stock</option>
+                  <option value="parameter" ${m.kind === "parameter" ? "selected" : ""}>parameter</option>
+                  <option value="formula" ${m.kind === "formula" ? "selected" : ""}>formula (AST)</option>
+                </select>
+              </td>
+              <td style="display:flex;gap:3px;">
+                <input type="number" step="0.1" class="cell-edit mono" style="min-width:55px" data-hm-i="${idx}" data-hm-f="lower_bound" value="${m.lower_bound}" />
+                <input type="number" step="0.1" class="cell-edit mono" style="min-width:65px" data-hm-i="${idx}" data-hm-f="upper_bound" value="${m.upper_bound}" />
+              </td>
+              <td><input type="number" step="0.1" class="cell-edit mono" data-hm-i="${idx}" data-hm-f="${m.kind === "parameter" ? "default_value" : "obj_coeff"}" value="${m.kind === "parameter" ? m.default_value : m.obj_coeff}" /></td>
+              <td>${extra}</td>
+              <td><button class="btn btn-outline small" data-hm-del="${idx}">✕</button></td>
+            </tr>
+          `;
+        })
+        .join("");
+      measTb.querySelectorAll("input,select").forEach((inp) =>
+        inp.addEventListener("change", () => {
+          const m = activeCube.measures[Number(inp.dataset.hmI)];
+          const f = inp.dataset.hmF;
+          if (
+            [
+              "lower_bound",
+              "upper_bound",
+              "obj_coeff",
+              "default_value",
+            ].includes(f)
+          ) {
+            m[f] = Number(inp.value) || 0;
+          } else {
+            m[f] = inp.value;
+            if (f === "kind") renderHypercubeEditor();
+          }
+        }),
+      );
+      measTb.querySelectorAll("[data-hm-del]").forEach((btn) =>
+        btn.addEventListener("click", () => {
+          activeCube.measures.splice(Number(btn.dataset.hmDel), 1);
+          renderHypercubeEditor();
+        }),
+      );
+    }
+  }
+
+  function renderHypercubeResults(res) {
+    const box = byId("hc-results-box");
+    if (!box || !res) return;
+    box.classList.remove("hidden");
+    const st = byId("hc-res-status");
+    if (st) {
+      st.textContent = res.status;
+      st.className = `tag ${res.status === "OPTIMAL" ? "tag-ok" : "tag-warn"} mono`;
+    }
+    byId("hc-res-obj").textContent = `Цель: ${fmtCost(res.objective_value)}`;
+    byId("hc-res-meta").textContent =
+      `${res.solver_engine} • ${res.total_variables} перем. × ${res.total_constraints} огранич. • ${Math.round((res.runtime_sec || 0) * 1000)} мс`;
+
+    const measures = activeCube?.measures || [];
+    const rh = byId("hc-rollup-head");
+    const rb = byId("hc-rollup-tbody");
+    if (rh && rb) {
+      rh.innerHTML = `<tr><th>Показатель</th>${res.periods.map((p) => `<th class="mono">${esc(p)}</th>`).join("")}</tr>`;
+      rb.innerHTML = measures
+        .map(
+          (m) => `
+          <tr>
+            <td><strong>${esc(m.name)}</strong> <span class="muted mono">${esc(m.id)}</span></td>
+            ${res.period_totals.map((pt) => `<td class="mono">${fmtCost(pt[m.id])}</td>`).join("")}
+          </tr>
+        `,
+        )
+        .join("");
+    }
+
+    const ch = byId("hc-cells-head");
+    const cb = byId("hc-cells-tbody");
+    if (ch && cb) {
+      const mIds = measures.map((m) => m.id);
+      ch.innerHTML = `<tr><th>Срез (Dimension)</th><th>Период</th>${mIds.map((id) => `<th class="mono">${esc(id)}</th>`).join("")}</tr>`;
+      cb.innerHTML = (res.cells || [])
+        .map(
+          (cell) => `
+          <tr>
+            <td><strong>${esc(cell.slice_key)}</strong></td>
+            <td class="mono">${esc(cell.period)}</td>
+            ${mIds.map((id) => `<td class="mono">${fmtCost(cell.values[id])}</td>`).join("")}
+          </tr>
+        `,
+        )
+        .join("");
+    }
+  }
+
+  async function solveHypercube(persist = false) {
+    if (!activeCube) return;
+    syncCubeHeaderFromDom();
+    try {
+      let res;
+      if (persist) {
+        const out = await apiFetch("/api/hypercubes", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(activeCube),
+        });
+        activeCube = out.hypercube;
+        res = out.result;
+        toast(`Гиперкуб «${activeCube.name}» сохранён в воркспейс`);
+      } else {
+        res = await apiFetch("/api/hypercubes/solve", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(activeCube),
+        });
+        toast(
+          `Гиперкуб решён: ${res.status} • ${res.total_variables} переменных`,
+        );
+      }
+      renderHypercubeResults(res);
+    } catch (err) {
+      toast(err.message, "err");
+    }
+  }
+
+  async function solveHypercubeAsync() {
+    if (!activeCube) return;
+    syncCubeHeaderFromDom();
+    try {
+      const job = await apiFetch("/api/universal/jobs", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ kind: "hypercube", hypercube: activeCube }),
+      });
+      toast(`Задача ${job.job_id} поставлена в очередь воркера...`);
+      for (let i = 0; i < 40; i += 1) {
+        await new Promise((r) => setTimeout(r, 150));
+        const st = await apiFetch(
+          `/api/universal/jobs/${encodeURIComponent(job.job_id)}`,
+        );
+        if (st.status === "COMPLETED") {
+          renderHypercubeResults(st.result);
+          toast(`Фоновый воркер завершил расчёт ${job.job_id}`);
+          return;
+        }
+        if (st.status === "FAILED") {
+          throw new Error(st.error || "Ошибка фонового воркера");
+        }
+      }
+    } catch (err) {
+      toast(err.message, "err");
+    }
+  }
+
+  // ---------- 1C:ERP / OData / SQL Field-Mapper Helpers ----------
+  async function previewErpSource() {
+    try {
+      const rep = await apiFetch("/api/integrations/erp/preview", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          source_type: byId("erp-source-type").value,
+          url_or_dsn: byId("erp-url-dsn").value,
+          query: byId("erp-query").value,
+          auth_header: byId("erp-auth-hdr").value,
+          limit: 50,
+        }),
+      });
+      const box = byId("erp-preview-box");
+      const tbody = byId("erp-map-tbody");
+      box?.classList.remove("hidden");
+      const sample = (rep.sample_rows && rep.sample_rows[0]) || {};
+      const fields =
+        typeof JOB_TARGET_FIELDS !== "undefined"
+          ? JOB_TARGET_FIELDS
+          : [
+              ["__ignore__", "Пропустить"],
+              ["id", "id"],
+              ["sku", "sku"],
+              ["base_duration_min", "base_duration_min"],
+              ["due_min", "due_min"],
+            ];
+      tbody.innerHTML = (rep.columns || [])
+        .map((col) => {
+          const sug =
+            (rep.suggested_mapping && rep.suggested_mapping[col]) ||
+            "__ignore__";
+          const opts = fields
+            .map(
+              ([val, lbl]) =>
+                `<option value="${esc(val)}" ${val === sug ? "selected" : ""}>${esc(lbl)}</option>`,
+            )
+            .join("");
+          return `
+            <tr>
+              <td class="mono"><strong>${esc(col)}</strong></td>
+              <td><select class="cell-edit" data-erp-col="${esc(col)}">${opts}</select></td>
+              <td class="mono muted">${esc(sample[col] ?? "—")}</td>
+            </tr>
+          `;
+        })
+        .join("");
+      byId("btn-erp-import").disabled = false;
+      toast(
+        `Подключено: обнаружено ${rep.row_count} записей, ${rep.columns.length} колонок`,
+      );
+    } catch (err) {
+      toast(err.message, "err");
+    }
+  }
+
+  async function importErpDataset() {
+    const mapping = {};
+    document.querySelectorAll("[data-erp-col]").forEach((sel) => {
+      mapping[sel.dataset.erpCol] = sel.value;
+    });
+    try {
+      const out = await apiFetch("/api/integrations/erp/import-dataset", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          source_type: byId("erp-source-type").value,
+          url_or_dsn: byId("erp-url-dsn").value,
+          query: byId("erp-query").value,
+          auth_header: byId("erp-auth-hdr").value,
+          dataset_name: byId("erp-dataset-name").value,
+          field_mapping: mapping,
+        }),
+      });
+      byId("erp-modal")?.classList.add("hidden");
+      if (typeof loadDatasets === "function")
+        await loadDatasets(out.dataset.id);
+      if (typeof switchSheet === "function") switchSheet("dimensions");
+      toast(
+        `Импортировано из ERP: ${out.dataset.name} (${out.dataset.jobs.length} заказов)`,
+      );
+    } catch (err) {
+      toast(err.message, "err");
+    }
   }
 
   document.addEventListener("DOMContentLoaded", wireExtensions);

@@ -1,0 +1,580 @@
+"""Sparse N-Dimensional OLAP Hypercube Constructor & Multi-Period Rolling Time Engine."""
+
+from __future__ import annotations
+
+import itertools
+import re
+from typing import Literal
+
+from pydantic import BaseModel, Field
+
+from app.domain.errors import DatasetValidationError
+from app.olap.multicube import evaluate_safe_formula
+from app.universal.models import (
+    BusinessConstraint,
+    DecisionVariable,
+    UniversalConstraintResult,
+    UniversalModel,
+)
+from app.universal.solver import solve_universal_model
+
+_SAFE_ID_RE = re.compile(r"[^a-zA-Z0-9_]+")
+
+
+def _slug(text: str) -> str:
+    cleaned = _SAFE_ID_RE.sub("_", text.strip()).strip("_")
+    return cleaned or "X"
+
+
+class DimensionSpec(BaseModel):
+    """Single business dimension (e.g. Regions, SKUs, Channels, Legal Entities)."""
+
+    id: str = Field(..., min_length=1, max_length=40)
+    name: str = Field(..., min_length=1, max_length=100)
+    members: list[str] = Field(..., min_length=1, max_length=40)
+
+
+class CubeMeasureSpec(BaseModel):
+    """Metric / driver line item defined across all hypercube slices and time periods."""
+
+    id: str = Field(..., min_length=1, max_length=40)
+    name: str = Field(..., min_length=1, max_length=120)
+    kind: Literal["decision", "rolling_stock", "parameter", "formula"] = "decision"
+    var_type: Literal["continuous", "integer", "binary"] = "continuous"
+    unit: str = Field(default="ед.", max_length=32)
+    lower_bound: float = 0.0
+    upper_bound: float = 1e6
+    obj_coeff: float = 0.0
+    default_value: float = 0.0
+    # Multi-period carryover linkage for rolling_stock measures:
+    # STOCK[t] = STOCK[t-1] + INFLOW[t] - OUTFLOW[t]
+    inflow_measure: str | None = None
+    outflow_measure: str | None = None
+    extra_terms: dict[str, float] = Field(default_factory=dict)
+    initial_stock: dict[str, float] = Field(default_factory=dict)
+    # Safe AST arithmetic expression referencing other measure IDs for kind='formula'
+    formula_expr: str = ""
+
+
+class CubeRuleConstraint(BaseModel):
+    """Business rule compiled cleanly into sparse HiGHS linear constraints."""
+
+    id: str = Field(..., min_length=1, max_length=48)
+    name: str = Field(..., min_length=1, max_length=140)
+    scope: Literal["per_slice_period", "sum_across_slices_per_period", "sum_all"] = (
+        "sum_across_slices_per_period"
+    )
+    operator: Literal["<=", ">=", "=="] = "<="
+    rhs: float
+    coefficients: dict[str, float] = Field(default_factory=dict)
+
+
+class HypercubeModel(BaseModel):
+    """Multi-dimensional multi-period EPM/IBP cube model compiled to HiGHS."""
+
+    id: str | None = None
+    workspace_id: str = Field(default="default", max_length=64)
+    name: str = Field(default="Новый N-D Гиперкуб", min_length=1, max_length=160)
+    description: str = Field(default="", max_length=500)
+    sense: Literal["maximize", "minimize"] = "maximize"
+    periods: list[str] = Field(default_factory=lambda: ["M1", "M2", "M3", "M4", "M5", "M6"])
+    dimensions: list[DimensionSpec] = Field(default_factory=list)
+    measures: list[CubeMeasureSpec] = Field(..., min_length=1)
+    constraints: list[CubeRuleConstraint] = Field(default_factory=list)
+    # Optional cell overrides:
+    # "VAL|MEASURE|SLICE_KEY|PERIOD", "UB|MEASURE|SLICE_KEY|PERIOD", "LB|...", "OBJ|..."
+    cell_overrides: dict[str, float] = Field(default_factory=dict)
+
+
+class HypercubeCellResult(BaseModel):
+    """Solved or formula-computed value for one (slice, period) cell across measures."""
+
+    slice_key: str
+    period: str
+    period_idx: int
+    values: dict[str, float]
+
+
+class HypercubeSolveResponse(BaseModel):
+    """Unpivoted N-D results, period rollups, binding bottlenecks & solver metrics."""
+
+    cube_id: str | None = None
+    cube_name: str
+    status: str
+    solver_engine: str
+    sense: str
+    objective_value: float
+    runtime_sec: float
+    total_variables: int
+    total_constraints: int
+    periods: list[str]
+    slices: list[str]
+    period_totals: list[dict[str, float | str]]
+    cells: list[HypercubeCellResult]
+    binding_bottlenecks: list[UniversalConstraintResult]
+
+
+def _resolve_override(
+    overrides: dict[str, float],
+    prefix: str,
+    measure_id: str,
+    slice_key: str,
+    period: str,
+    default_val: float,
+) -> float:
+    for key in (
+        f"{prefix}|{measure_id}|{slice_key}|{period}",
+        f"{prefix}|{measure_id}|{slice_key}|*",
+        f"{prefix}|{measure_id}|*|{period}",
+        f"{prefix}|{measure_id}",
+    ):
+        if key in overrides:
+            return float(overrides[key])
+    return float(default_val)
+
+
+def compile_and_solve_hypercube(cube: HypercubeModel) -> HypercubeSolveResponse:
+    """Compile an N-dimensional rolling-horizon cube into sparse HiGHS LP/MILP and solve."""
+    if not cube.periods:
+        raise DatasetValidationError("Гиперкуб должен содержать хотя бы 1 период планирования")
+
+    if cube.dimensions:
+        dim_lists = [d.members for d in cube.dimensions]
+        slice_tuples = list(itertools.product(*dim_lists))
+        slices = ["|".join(tup) for tup in slice_tuples]
+    else:
+        slices = ["Итого"]
+
+    n_vars_est = len(slices) * len(cube.periods) * len(cube.measures)
+    if n_vars_est > 8000:
+        raise DatasetValidationError(
+            f"Размерность гиперкуба ({n_vars_est} ячеек) превышает лимит инстанса (8000)"
+        )
+
+    measure_by_id = {m.id: m for m in cube.measures}
+    if len(measure_by_id) != len(cube.measures):
+        raise DatasetValidationError("Обнаружены дублирующиеся ID показателей в гиперкубе")
+
+    solver_vars: list[DecisionVariable] = []
+    # Map (measure_id, slice_key, period_idx) -> DecisionVariable.id
+    var_id_map: dict[tuple[str, str, int], str] = {}
+    param_cache: dict[tuple[str, str, int], float] = {}
+
+    for s_idx, s_key in enumerate(slices):
+        s_slug = _slug(s_key)[:18]
+        for t_idx, per in enumerate(cube.periods):
+            for m in cube.measures:
+                if m.kind == "parameter":
+                    val = _resolve_override(
+                        cube.cell_overrides, "VAL", m.id, s_key, per, m.default_value
+                    )
+                    param_cache[(m.id, s_key, t_idx)] = val
+                    continue
+                if m.kind == "formula":
+                    continue
+
+                vid = f"{_slug(m.id)}_S{s_idx}_{s_slug}_T{t_idx}"
+                lb = _resolve_override(cube.cell_overrides, "LB", m.id, s_key, per, m.lower_bound)
+                ub = _resolve_override(cube.cell_overrides, "UB", m.id, s_key, per, m.upper_bound)
+                if ub < lb:
+                    raise DatasetValidationError(
+                        f"В ячейке {m.id}[{s_key}, {per}] upper_bound ({ub}) < lower_bound ({lb})"
+                    )
+                obj_c = _resolve_override(cube.cell_overrides, "OBJ", m.id, s_key, per, m.obj_coeff)
+                var_id_map[(m.id, s_key, t_idx)] = vid
+                solver_vars.append(
+                    DecisionVariable(
+                        id=vid,
+                        name=f"{m.name} [{s_key} • {per}]",
+                        var_type=m.var_type,
+                        unit=m.unit,
+                        lower_bound=lb,
+                        upper_bound=ub,
+                        obj_coeff=obj_c,
+                    )
+                )
+
+    if not solver_vars:
+        raise DatasetValidationError(
+            "В гиперкубе должна быть хотя бы одна переменная решения (kind='decision' или 'rolling_stock')"
+        )
+
+    constraints: list[BusinessConstraint] = []
+
+    # 1. Multi-period rolling carryover equations: STOCK[s,t] - STOCK[s,t-1] - IN[s,t] + OUT[s,t] == 0
+    for m in cube.measures:
+        if m.kind != "rolling_stock":
+            continue
+        in_m = m.inflow_measure
+        out_m = m.outflow_measure
+        if in_m and in_m not in measure_by_id:
+            raise DatasetValidationError(
+                f"Rolling measure '{m.id}' ссылается на неизвестный приток '{in_m}'"
+            )
+        if out_m and out_m not in measure_by_id:
+            raise DatasetValidationError(
+                f"Rolling measure '{m.id}' ссылается на неизвестный отток '{out_m}'"
+            )
+
+        for s_idx, s_key in enumerate(slices):
+            init_val = float(m.initial_stock.get(s_key, m.initial_stock.get("default", 0.0)))
+            for t_idx, per in enumerate(cube.periods):
+                coefs: dict[str, float] = {var_id_map[(m.id, s_key, t_idx)]: 1.0}
+                rhs_val = 0.0
+                if t_idx == 0:
+                    rhs_val += init_val
+                else:
+                    coefs[var_id_map[(m.id, s_key, t_idx - 1)]] = -1.0
+
+                if in_m:
+                    in_spec = measure_by_id[in_m]
+                    if in_spec.kind == "parameter":
+                        rhs_val += param_cache[(in_m, s_key, t_idx)]
+                    elif (in_m, s_key, t_idx) in var_id_map:
+                        coefs[var_id_map[(in_m, s_key, t_idx)]] = (
+                            coefs.get(var_id_map[(in_m, s_key, t_idx)], 0.0) - 1.0
+                        )
+
+                if out_m:
+                    out_spec = measure_by_id[out_m]
+                    if out_spec.kind == "parameter":
+                        rhs_val -= param_cache[(out_m, s_key, t_idx)]
+                    elif (out_m, s_key, t_idx) in var_id_map:
+                        coefs[var_id_map[(out_m, s_key, t_idx)]] = (
+                            coefs.get(var_id_map[(out_m, s_key, t_idx)], 0.0) + 1.0
+                        )
+
+                for term_m, term_coef in m.extra_terms.items():
+                    t_spec = measure_by_id.get(term_m)
+                    if t_spec is None:
+                        raise DatasetValidationError(
+                            f"Rolling measure '{m.id}' ссылается на неизвестный член '{term_m}'"
+                        )
+                    if t_spec.kind == "parameter":
+                        rhs_val += term_coef * param_cache[(term_m, s_key, t_idx)]
+                    elif (term_m, s_key, t_idx) in var_id_map:
+                        t_vid = var_id_map[(term_m, s_key, t_idx)]
+                        coefs[t_vid] = coefs.get(t_vid, 0.0) - term_coef
+
+                constraints.append(
+                    BusinessConstraint(
+                        id=f"ROLL_{_slug(m.id)}_S{s_idx}_T{t_idx}",
+                        name=f"Баланс {m.name} [{s_key} • {per}]",
+                        operator="==",
+                        rhs=rhs_val,
+                        unit=m.unit,
+                        coefficients=coefs,
+                    )
+                )
+
+    # 2. User-authored dimensional constraints
+    for rule in cube.constraints:
+        if rule.scope == "per_slice_period":
+            for s_idx, s_key in enumerate(slices):
+                for t_idx, per in enumerate(cube.periods):
+                    coefs: dict[str, float] = {}
+                    rhs_adj = rule.rhs
+                    for mid, k_val in rule.coefficients.items():
+                        spec = measure_by_id.get(mid)
+                        if spec is None:
+                            raise DatasetValidationError(
+                                f"Правило '{rule.id}' ссылается на неизвестный показатель '{mid}'"
+                            )
+                        if spec.kind == "parameter":
+                            rhs_adj -= k_val * param_cache[(mid, s_key, t_idx)]
+                        elif (mid, s_key, t_idx) in var_id_map:
+                            vid = var_id_map[(mid, s_key, t_idx)]
+                            coefs[vid] = coefs.get(vid, 0.0) + k_val
+                    if coefs:
+                        constraints.append(
+                            BusinessConstraint(
+                                id=f"{_slug(rule.id)}_S{s_idx}_T{t_idx}",
+                                name=f"{rule.name} [{s_key} • {per}]",
+                                operator=rule.operator,
+                                rhs=rhs_adj,
+                                coefficients=coefs,
+                            )
+                        )
+        elif rule.scope == "sum_across_slices_per_period":
+            for t_idx, per in enumerate(cube.periods):
+                coefs = {}
+                rhs_adj = rule.rhs
+                for s_key in slices:
+                    for mid, k_val in rule.coefficients.items():
+                        spec = measure_by_id.get(mid)
+                        if spec is None:
+                            raise DatasetValidationError(
+                                f"Правило '{rule.id}' ссылается на неизвестный показатель '{mid}'"
+                            )
+                        if spec.kind == "parameter":
+                            rhs_adj -= k_val * param_cache[(mid, s_key, t_idx)]
+                        elif (mid, s_key, t_idx) in var_id_map:
+                            vid = var_id_map[(mid, s_key, t_idx)]
+                            coefs[vid] = coefs.get(vid, 0.0) + k_val
+                if coefs:
+                    constraints.append(
+                        BusinessConstraint(
+                            id=f"{_slug(rule.id)}_T{t_idx}",
+                            name=f"{rule.name} [{per}]",
+                            operator=rule.operator,
+                            rhs=rhs_adj,
+                            coefficients=coefs,
+                        )
+                    )
+        else:  # sum_all
+            coefs = {}
+            rhs_adj = rule.rhs
+            for s_key in slices:
+                for t_idx in range(len(cube.periods)):
+                    for mid, k_val in rule.coefficients.items():
+                        spec = measure_by_id.get(mid)
+                        if spec is None:
+                            raise DatasetValidationError(
+                                f"Правило '{rule.id}' ссылается на неизвестный показатель '{mid}'"
+                            )
+                        if spec.kind == "parameter":
+                            rhs_adj -= k_val * param_cache[(mid, s_key, t_idx)]
+                        elif (mid, s_key, t_idx) in var_id_map:
+                            vid = var_id_map[(mid, s_key, t_idx)]
+                            coefs[vid] = coefs.get(vid, 0.0) + k_val
+            if coefs:
+                constraints.append(
+                    BusinessConstraint(
+                        id=f"{_slug(rule.id)}_ALL",
+                        name=rule.name,
+                        operator=rule.operator,
+                        rhs=rhs_adj,
+                        coefficients=coefs,
+                    )
+                )
+
+    u_model = UniversalModel(
+        id=cube.id,
+        name=cube.name,
+        domain_category="fpa",
+        sense=cube.sense,
+        variables=solver_vars,
+        constraints=constraints,
+    )
+    solved = solve_universal_model(u_model)
+    val_by_vid = {vr.id: vr.value for vr in solved.variables}
+
+    # Unpivot solution back into multi-dimensional slice x period cells + evaluate formula rows
+    cells: list[HypercubeCellResult] = []
+    period_totals_map: dict[int, dict[str, float]] = {
+        ti: {m.id: 0.0 for m in cube.measures} for ti in range(len(cube.periods))
+    }
+
+    formula_measures = [m for m in cube.measures if m.kind == "formula"]
+
+    for s_key in slices:
+        for t_idx, per in enumerate(cube.periods):
+            row_vals: dict[str, float] = {}
+            for m in cube.measures:
+                if m.kind == "parameter":
+                    row_vals[m.id] = round(param_cache[(m.id, s_key, t_idx)], 4)
+                elif m.kind in ("decision", "rolling_stock"):
+                    vid = var_id_map[(m.id, s_key, t_idx)]
+                    row_vals[m.id] = round(val_by_vid.get(vid, 0.0), 4)
+
+            # Evaluate derived formula rows sequentially using safe AST evaluator
+            for fm in formula_measures:
+                if fm.formula_expr.strip():
+                    val = evaluate_safe_formula(fm.formula_expr, row_vals)
+                    row_vals[fm.id] = round(val, 4)
+                else:
+                    row_vals[fm.id] = 0.0
+
+            for mid, mv in row_vals.items():
+                period_totals_map[t_idx][mid] = round(period_totals_map[t_idx][mid] + mv, 4)
+
+            cells.append(
+                HypercubeCellResult(
+                    slice_key=s_key,
+                    period=per,
+                    period_idx=t_idx,
+                    values=row_vals,
+                )
+            )
+
+    period_totals: list[dict[str, float | str]] = []
+    for t_idx, per in enumerate(cube.periods):
+        rec: dict[str, float | str] = {"period": per}
+        rec.update(period_totals_map[t_idx])
+        period_totals.append(rec)
+
+    binding = [c for c in solved.constraints if c.is_binding][:12]
+
+    return HypercubeSolveResponse(
+        cube_id=cube.id,
+        cube_name=cube.name,
+        status=solved.status,
+        solver_engine=solved.solver_engine,
+        sense=solved.sense,
+        objective_value=solved.objective_value,
+        runtime_sec=solved.runtime_sec,
+        total_variables=len(solver_vars),
+        total_constraints=len(constraints),
+        periods=cube.periods,
+        slices=slices,
+        period_totals=period_totals,
+        cells=cells,
+        binding_bottlenecks=binding,
+    )
+
+
+def list_hypercube_presets() -> list[HypercubeModel]:
+    """Return 3 multi-dimensional multi-period EPM/IBP hypercube blueprints."""
+    # 1. Multi-Period S&OP Inventory & Margin Cube (3 SKUs x 2 Regions x 6 Months)
+    sop = HypercubeModel(
+        id="cube_sop_rolling_6m",
+        name="Многопериодный S&OP и переходящие остатки (SKU × Регион × 6 мес)",
+        description=(
+            "Автоматический расчёт производства, продаж и переходящих остатков STOCK[t] = STOCK[t-1] + PROD[t] - SALES[t] "
+            "с учётом складских лимитов и производственных мощностей."
+        ),
+        sense="maximize",
+        periods=["М1", "М2", "М3", "М4", "М5", "М6"],
+        dimensions=[
+            DimensionSpec(id="SKU", name="Продукция", members=["Сыр Гауда", "Йогурт PRO"]),
+            DimensionSpec(id="REG", name="Филиал", members=["Центр", "Урал"]),
+        ],
+        measures=[
+            CubeMeasureSpec(
+                id="PROD",
+                name="Выпуск",
+                kind="decision",
+                unit="т",
+                lower_bound=0.0,
+                upper_bound=120.0,
+                obj_coeff=-42.0,
+            ),
+            CubeMeasureSpec(
+                id="SALES",
+                name="Продажи",
+                kind="decision",
+                unit="т",
+                lower_bound=10.0,
+                upper_bound=95.0,
+                obj_coeff=85.0,
+            ),
+            CubeMeasureSpec(
+                id="STOCK",
+                name="Остаток на конец месяца",
+                kind="rolling_stock",
+                unit="т",
+                lower_bound=5.0,
+                upper_bound=60.0,
+                obj_coeff=-1.5,
+                inflow_measure="PROD",
+                outflow_measure="SALES",
+                initial_stock={"default": 15.0, "Сыр Гауда|Центр": 25.0},
+            ),
+            CubeMeasureSpec(
+                id="MARGIN",
+                name="Валовая маржа (Формула)",
+                kind="formula",
+                unit="тыс. ₽",
+                formula_expr="SALES * 85 - PROD * 42 - STOCK * 1.5",
+            ),
+        ],
+        constraints=[
+            CubeRuleConstraint(
+                id="PLANT_CAP",
+                name="Суммарная мощность заводов в месяц",
+                scope="sum_across_slices_per_period",
+                operator="<=",
+                rhs=240.0,
+                coefficients={"PROD": 1.0},
+            ),
+            CubeRuleConstraint(
+                id="MIN_DEMAND",
+                name="Минимальный контрактный объём продаж в месяц",
+                scope="sum_across_slices_per_period",
+                operator=">=",
+                rhs=110.0,
+                coefficients={"SALES": 1.0},
+            ),
+        ],
+        cell_overrides={
+            # Higher sales price & seasonal demand peak in M4-M6
+            "OBJ|SALES|Сыр Гауда|Центр": 94.0,
+            "UB|SALES|Сыр Гауда|Центр": 115.0,
+        },
+    )
+
+    # 2. Treasury Rolling Cash Calendar (2 Entities x 6 Months)
+    treasury = HypercubeModel(
+        id="cube_bdds_cash_6m",
+        name="Казначейство: Скользящий платёжный календарь БДДС (Юрлица × 6 мес)",
+        description=(
+            "Минимизация процентов по кредитной линии при жёстком неснижаемом остатке кэша CASH[t] = CASH[t-1] + NET_CF + CREDIT - REPAY."
+        ),
+        sense="minimize",
+        periods=["М1", "М2", "М3", "М4", "М5", "М6"],
+        dimensions=[
+            DimensionSpec(id="ENTITY", name="Юрлицо", members=["Торговый Дом", "Производство"]),
+        ],
+        measures=[
+            CubeMeasureSpec(
+                id="NET_OCF",
+                name="Операционный денежный поток",
+                kind="parameter",
+                unit="млн ₽",
+                default_value=8.0,
+            ),
+            CubeMeasureSpec(
+                id="CREDIT",
+                name="Выборка кредитной линии",
+                kind="decision",
+                unit="млн ₽",
+                lower_bound=0.0,
+                upper_bound=50.0,
+                obj_coeff=0.018,
+            ),
+            CubeMeasureSpec(
+                id="CASH",
+                name="Денежный остаток на конец периода",
+                kind="rolling_stock",
+                unit="млн ₽",
+                lower_bound=5.0,
+                upper_bound=200.0,
+                obj_coeff=-0.004,
+                inflow_measure="CREDIT",
+                extra_terms={"NET_OCF": 1.0},
+                initial_stock={"Торговый Дом": 12.0, "Производство": 6.0},
+            ),
+            CubeMeasureSpec(
+                id="NET_FIN",
+                name="Чистый процентный эффект",
+                kind="formula",
+                unit="млн ₽",
+                formula_expr="CASH * 0.004 - CREDIT * 0.018",
+            ),
+        ],
+        constraints=[
+            CubeRuleConstraint(
+                id="LIQUIDITY_COVER",
+                name="Совокупная ликвидность холдинга >= 18 млн ₽",
+                scope="sum_across_slices_per_period",
+                operator=">=",
+                rhs=18.0,
+                coefficients={"CASH": 1.0},
+            ),
+            CubeRuleConstraint(
+                id="CASH_RESERVE",
+                name="Неснижаемый остаток кэша на каждом юрлице >= 6 млн ₽",
+                scope="per_slice_period",
+                operator=">=",
+                rhs=6.0,
+                coefficients={"CASH": 1.0},
+            ),
+        ],
+        cell_overrides={
+            # Cash gap in Производство in M2 (-14 mln OCF) & M3 (-8 mln)
+            "VAL|NET_OCF|Производство|М2": -14.0,
+            "VAL|NET_OCF|Производство|М3": -8.0,
+        },
+    )
+
+    return [sop, treasury]

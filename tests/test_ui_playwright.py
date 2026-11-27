@@ -154,6 +154,23 @@ def test_real_browser_e2e_cockpit_universal_bom_blackouts_gantt(tmp_path: Path) 
             page.wait_for_selector("#sheet-multicube .pivot-group-row", timeout=5000)
             assert page.locator("#sheet-multicube .pivot-group-row").count() >= 1
 
+            # 3c) Visual Architecture Graph & Sparse N-D Hypercube Rolling Solve + SaaS Modal
+            page.click('.wb-tab[data-sheet="hypercube"]')
+            page.wait_for_selector("#ibp-arch-canvas .arch-node", timeout=8000)
+            assert page.locator("#ibp-arch-canvas .arch-node").count() >= 6
+            assert page.locator("#ibp-arch-svg path.arch-edge").count() >= 4
+
+            page.click("#btn-hc-solve")
+            page.wait_for_selector("#hc-results-box:not(.hidden)", timeout=8000)
+            assert "OPTIMAL" in page.inner_text("#hc-res-status")
+            assert page.locator("#hc-rollup-tbody tr").count() >= 3
+            assert page.locator("#hc-cells-tbody tr").count() == 24
+
+            page.click("#btn-saas-arch")
+            page.wait_for_selector("#saas-modal:not(.hidden)", timeout=5000)
+            assert "CREATE TABLE IF NOT EXISTS hypercubes" in page.inner_text("#saas-arch-info")
+            page.click("#btn-close-saas")
+
             # 4) Verify D01.01 audit logs populated
             page.click('.wb-tab[data-sheet="d01"]')
             page.wait_for_selector("#script-logs-tbody tr", timeout=5000)
