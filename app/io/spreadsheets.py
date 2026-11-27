@@ -15,8 +15,10 @@ from openpyxl.utils import get_column_letter
 
 from app.domain.errors import SchemaImportError
 from app.domain.models import (
+    BlackoutWindow,
     JobSpec,
     MachineSpec,
+    MaterialRequirement,
     MaterialSpec,
     ObjectiveWeights,
     OptimizationResult,
@@ -94,6 +96,10 @@ _HEADER_ALIASES: dict[str, str] = {
     "материал": "material_id",
     "material_qty": "material_qty",
     "расход_сырья": "material_qty",
+    "bom_items": "bom_items",
+    "bom": "bom_items",
+    "рецептура": "bom_items",
+    "состав_bom": "bom_items",
     # Линии / Станки
     "speed_factor": "speed_factor",
     "speed": "speed_factor",
@@ -115,6 +121,11 @@ _HEADER_ALIASES: dict[str, str] = {
     "то_старт": "maintenance_start_min",
     "maintenance_end_min": "maintenance_end_min",
     "то_конец": "maintenance_end_min",
+    "blackout_windows": "blackout_windows",
+    "blackouts": "blackout_windows",
+    "окна_то": "blackout_windows",
+    "сменные_паузы": "blackout_windows",
+    "сменные_окна": "blackout_windows",
     # Переналадки
     "from_family": "from_family",
     "from": "from_family",
@@ -297,6 +308,35 @@ def _rows_to_records(
     return records
 
 
+def _parse_bom_items(raw: Any) -> list[MaterialRequirement]:
+    if raw is None or not str(raw).strip():
+        return []
+    out: list[MaterialRequirement] = []
+    for part in re.split(r"[,;]+", str(raw)):
+        part_s = part.strip()
+        if ":" not in part_s:
+            continue
+        mid, q_s = part_s.split(":", 1)
+        q_val = _to_float(q_s, None)
+        if mid.strip() and q_val is not None and q_val > 0:
+            out.append(MaterialRequirement(material_id=mid.strip(), qty=q_val))
+    return out
+
+
+def _parse_blackout_windows(raw: Any) -> list[BlackoutWindow]:
+    if raw is None or not str(raw).strip():
+        return []
+    out: list[BlackoutWindow] = []
+    for part in re.split(r"[,;]+", str(raw)):
+        m = re.match(r"^\s*(\d+(?:\.\d+)?)\s*[-–]\s*(\d+(?:\.\d+)?)(?:\s*\[([^\]]+)\])?\s*$", part)
+        if m:
+            s_v, e_v = float(m.group(1)), float(m.group(2))
+            if e_v > s_v:
+                reason = (m.group(3) or "Сменный перерыв / ППР").strip()
+                out.append(BlackoutWindow(start_min=s_v, end_min=e_v, reason=reason))
+    return out
+
+
 def _parse_jobs(records: list[dict[str, Any]], anchor: datetime | None) -> list[JobSpec]:
     jobs: list[JobSpec] = []
     for idx, rec in enumerate(records, start=1):
@@ -327,6 +367,7 @@ def _parse_jobs(records: list[dict[str, Any]], anchor: datetime | None) -> list[
             str(mat_id_raw).strip() if mat_id_raw is not None and str(mat_id_raw).strip() else None
         )
         mat_qty = _to_float(rec.get("material_qty"), 0.0) or 0.0
+        bom_items = _parse_bom_items(rec.get("bom_items"))
 
         jobs.append(
             JobSpec(
@@ -342,6 +383,7 @@ def _parse_jobs(records: list[dict[str, Any]], anchor: datetime | None) -> list[
                 predecessor_ids=preds,
                 material_id=mat_id,
                 material_qty=mat_qty,
+                bom_items=bom_items,
             )
         )
     return jobs
@@ -355,6 +397,7 @@ def _parse_machines(records: list[dict[str, Any]], anchor: datetime | None) -> l
         avail = max(0.0, _parse_time_value(rec.get("available_from_min"), anchor, 0.0) or 0.0)
         maint_s = _parse_time_value(rec.get("maintenance_start_min"), anchor, None)
         maint_e = _parse_time_value(rec.get("maintenance_end_min"), anchor, None)
+        blackouts = _parse_blackout_windows(rec.get("blackout_windows"))
         machines.append(
             MachineSpec(
                 id=m_id,
@@ -367,6 +410,7 @@ def _parse_machines(records: list[dict[str, Any]], anchor: datetime | None) -> l
                 initial_family=str(rec.get("initial_family") or "IDLE").strip(),
                 maintenance_start_min=maint_s,
                 maintenance_end_min=maint_e,
+                blackout_windows=blackouts,
             )
         )
     return machines
@@ -716,6 +760,7 @@ def export_dataset_template_xlsx(dataset: ProblemDataset) -> bytes:
             "predecessor_ids",
             "material_id",
             "material_qty",
+            "bom_items",
         ],
     )
     for j in dataset.jobs:
@@ -733,6 +778,7 @@ def export_dataset_template_xlsx(dataset: ProblemDataset) -> bytes:
                 ",".join(j.predecessor_ids),
                 j.material_id or "",
                 j.material_qty,
+                ", ".join(f"{it.material_id}:{it.qty:g}" for it in j.bom_items),
             ]
         )
     _autofit_columns(ws_jobs)
@@ -751,6 +797,7 @@ def export_dataset_template_xlsx(dataset: ProblemDataset) -> bytes:
             "initial_family",
             "maintenance_start_min",
             "maintenance_end_min",
+            "blackout_windows",
         ],
     )
     for m in dataset.machines:
@@ -766,6 +813,7 @@ def export_dataset_template_xlsx(dataset: ProblemDataset) -> bytes:
                 m.initial_family,
                 m.maintenance_start_min if m.maintenance_start_min is not None else "",
                 m.maintenance_end_min if m.maintenance_end_min is not None else "",
+                ", ".join(f"{bw.start_min:g}-{bw.end_min:g}" for bw in m.blackout_windows),
             ]
         )
     _autofit_columns(ws_mach)

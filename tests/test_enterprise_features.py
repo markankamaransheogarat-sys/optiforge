@@ -210,3 +210,44 @@ def test_enterprise_rbac_montecarlo_ibp_links_and_formulas_api(tmp_path: Path) -
         assert rep["simulations"] == 40
         assert rep["p95_total_cost"] >= rep["p50_total_cost"]
         assert 0.0 <= rep["resilience_score"] <= 100.0
+
+
+def test_xlsx_bom_items_and_blackout_windows_roundtrip() -> None:
+    """Verify multi-item BOM and multiple blackout windows survive XLSX export & re-import."""
+    from app.io.spreadsheets import export_dataset_template_xlsx, parse_spreadsheet_upload
+
+    ds = ProblemDataset(
+        name="xlsx-bom-bw",
+        machines=[
+            MachineSpec(
+                id="M1",
+                name="L1",
+                blackout_windows=[
+                    BlackoutWindow(start_min=20.0, end_min=40.0),
+                    BlackoutWindow(start_min=80.0, end_min=110.0),
+                ],
+            )
+        ],
+        materials=[
+            MaterialSpec(id="MAT1", name="Mat 1", initial_stock=100.0),
+            MaterialSpec(id="MAT2", name="Mat 2", initial_stock=100.0),
+        ],
+        jobs=[
+            JobSpec(
+                id="J1",
+                sku="SKU-BOM",
+                base_duration_min=30.0,
+                due_min=180.0,
+                bom_items=[
+                    MaterialRequirement(material_id="MAT1", qty=10.0),
+                    MaterialRequirement(material_id="MAT2", qty=20.0),
+                ],
+            )
+        ],
+    )
+    raw = export_dataset_template_xlsx(ds)
+    parsed = parse_spreadsheet_upload("bom_bw.xlsx", raw)
+    assert len(parsed.machines[0].blackout_windows) == 2
+    assert len(parsed.jobs[0].bom_items) == 2
+    assert parsed.jobs[0].bom_items[1].material_id == "MAT2"
+    assert parsed.jobs[0].bom_items[1].qty == pytest.approx(20.0)

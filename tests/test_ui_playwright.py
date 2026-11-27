@@ -1,0 +1,137 @@
+"""Full real-browser Playwright E2E test verifying UI flows, DOM editing, Gantt & 0 console errors."""
+
+from __future__ import annotations
+
+import socket
+import threading
+import time
+from pathlib import Path
+
+import pytest
+import uvicorn
+
+from app.config import Settings
+from app.main import create_app
+
+
+def _find_free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return int(s.getsockname()[1])
+
+
+def test_real_browser_e2e_cockpit_universal_bom_blackouts_gantt(tmp_path: Path) -> None:
+    """Drive the complete web app in Chromium: Cockpit, IBP Cascade, Universal MILP, BOM/Blackouts UI, Gantt & Monte Carlo."""
+    pw = pytest.importorskip("playwright.sync_api")
+
+    port = _find_free_port()
+    cfg = Settings(
+        data_dir=tmp_path,
+        db_path=tmp_path / "ui_e2e.db",
+        neural_weights_path=tmp_path / "ui_nn.npz",
+    )
+    app = create_app(cfg)
+    config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning")
+    server = uvicorn.Server(config)
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+
+    # Wait for HTTP readiness
+    for _ in range(40):
+        try:
+            with socket.create_connection(("127.0.0.1", port), timeout=0.2):
+                break
+        except OSError:
+            time.sleep(0.1)
+
+    console_errors: list[str] = []
+    page_errors: list[str] = []
+
+    try:
+        with pw.sync_playwright() as p:
+            browser = p.chromium.launch(headless=True)
+            page = browser.new_page(viewport={"width": 1440, "height": 900})
+            page.on(
+                "console",
+                lambda msg: console_errors.append(msg.text) if msg.type == "error" else None,
+            )
+            page.on("pageerror", lambda err: page_errors.append(str(err)))
+
+            page.goto(f"http://127.0.0.1:{port}/", wait_until="networkidle")
+
+            # 1) Executive Cockpit is visible with 7 domain signal cards
+            page.wait_for_selector("#cockpit-signals .signal-card", timeout=8000)
+            assert page.locator("#cockpit-signals .signal-card").count() == 7
+
+            # Open IBP Link Editor & run end-to-end IBP cascade
+            page.click("#btn-toggle-ibp-links")
+            page.wait_for_selector("#ibp-links-table-wrap tbody tr", timeout=5000)
+            assert page.locator("#ibp-links-table-wrap tbody tr").count() >= 4
+
+            page.click("#btn-run-cascade")
+            page.wait_for_selector("#cascade-steps-tbody tr", timeout=8000)
+            assert page.locator("#cascade-steps-tbody tr").count() == 5
+            assert "БАЛАНС СОГЛАСОВАН" in page.inner_text("#cascade-status-tag")
+
+            # 2) Universal Constructor: Load template -> Solve -> Save to DB -> Copilot Memo
+            page.click('.wb-tab[data-sheet="universal"]')
+            page.click("#btn-univ-load-tmpl")
+            page.click("#btn-univ-solve")
+            page.wait_for_selector("#univ-res-vars-tbody tr", timeout=8000)
+            assert page.locator("#univ-res-vars-tbody tr").count() >= 4
+
+            page.click("#btn-univ-save")
+            page.wait_for_selector("#univ-scenarios-tbody tr", timeout=8000)
+            page.click("#btn-univ-copilot")
+            page.wait_for_selector("#univ-copilot-memo:not(.hidden)", timeout=8000)
+            assert "Заключение:" in page.inner_text("#univ-copilot-memo")
+
+            # 3) Create empty production canvas -> add material -> edit BOM & multiple blackouts in Dimensions UI -> Gantt + Monte Carlo
+            page.click('.wb-tab[data-sheet="home"]')
+            page.click("#btn-new-empty")
+            page.click('.wb-tab[data-sheet="dimensions"]')
+            page.wait_for_selector("#project-editor-area:not(.hidden)", timeout=5000)
+            # Add material MAT_UI first
+            page.click('.seg-btn[data-subtab="materials"]')
+            page.click("#btn-add-row")
+            mat_inputs = page.locator("#editor-table-wrap tbody tr").first.locator("input")
+            mat_inputs.nth(0).fill("MAT_UI")
+            mat_inputs.nth(0).dispatch_event("change")
+
+            # Add 2 blackout windows on Machine 1
+            page.click('.seg-btn[data-subtab="machines"]')
+            mach_inputs = page.locator("#editor-table-wrap tbody tr").first.locator("input")
+            last_mach_idx = mach_inputs.count() - 1
+            mach_inputs.nth(last_mach_idx).fill("20-40, 80-110")
+            mach_inputs.nth(last_mach_idx).dispatch_event("change")
+
+            # Set BOM recipe on Job 1
+            page.click('.seg-btn[data-subtab="jobs"]')
+            job_inputs = page.locator("#editor-table-wrap tbody tr").first.locator("input")
+            last_job_idx = job_inputs.count() - 1
+            job_inputs.nth(last_job_idx).fill("MAT_UI:15")
+            job_inputs.nth(last_job_idx).dispatch_event("change")
+
+            # Save & Optimize -> jumps to Gantt
+            page.click("#btn-save-dataset")
+            page.wait_for_selector("#gantt-viewport .gantt-job", timeout=10000)
+            # Verify both blackout windows rendered on Gantt track!
+            assert page.locator("#gantt-viewport .gantt-maint").count() >= 2
+
+            # Run Monte Carlo P95 stress test from Gantt toolbar
+            page.click("#btn-run-montecarlo")
+            page.wait_for_selector("#montecarlo-box:not(.hidden)", timeout=8000)
+            assert "Индекс устойчивости" in page.inner_text("#montecarlo-box")
+
+            # 4) Verify D01.01 audit logs populated
+            page.click('.wb-tab[data-sheet="d01"]')
+            page.wait_for_selector("#script-logs-tbody tr", timeout=5000)
+            assert page.locator("#script-logs-tbody tr").count() >= 3
+
+            browser.close()
+    finally:
+        server.should_exit = True
+        thread.join(timeout=3.0)
+
+    assert page_errors == [], f"Uncaught page errors: {page_errors}"
+    assert console_errors == [], f"Browser console errors: {console_errors}"

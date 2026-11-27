@@ -53,6 +53,7 @@ const JOB_TARGET_FIELDS = [
   ["predecessor_ids", "Предшественники / Передел (ID через ,)"],
   ["material_id", "Код сырья (BOM)"],
   ["material_qty", "Расход сырья"],
+  ["bom_items", "Рецептура BOM (ID:кол-во, ...)"],
 ];
 
 const state = {
@@ -658,16 +659,27 @@ function renderGantt(res) {
     track.className = "gantt-track";
 
     const mSpec = machLookup[ms.machine_id];
+    const blackoutsToDraw = [];
     if (
       mSpec &&
       mSpec.maintenance_start_min !== null &&
       mSpec.maintenance_end_min !== null
     ) {
+      blackoutsToDraw.push({
+        start_min: mSpec.maintenance_start_min,
+        end_min: mSpec.maintenance_end_min,
+        reason: "Плановое ТО",
+      });
+    }
+    for (const bw of mSpec?.blackout_windows || []) {
+      blackoutsToDraw.push(bw);
+    }
+    for (const bw of blackoutsToDraw) {
       const mEl = document.createElement("div");
       mEl.className = "gantt-maint";
-      mEl.style.left = `${(mSpec.maintenance_start_min / horizon) * 100}%`;
-      mEl.style.width = `${((mSpec.maintenance_end_min - mSpec.maintenance_start_min) / horizon) * 100}%`;
-      mEl.title = `Плановое ТО: ${fmtTimeOffset(mSpec.maintenance_start_min, anchor)} — ${fmtTimeOffset(mSpec.maintenance_end_min, anchor)}`;
+      mEl.style.left = `${(bw.start_min / horizon) * 100}%`;
+      mEl.style.width = `${((bw.end_min - bw.start_min) / horizon) * 100}%`;
+      mEl.title = `${bw.reason || "Окно простоя"}: ${fmtTimeOffset(bw.start_min, anchor)} — ${fmtTimeOffset(bw.end_min, anchor)}`;
       track.appendChild(mEl);
     }
 
@@ -1001,6 +1013,7 @@ function renderEditorTable() {
         ["predecessor_ids", "Предшеств.", "csv"],
         ["material_id", "Сырьё", "nullable_text"],
         ["material_qty", "Расход", "number"],
+        ["bom_items", "Рецептура BOM (ID:кол-во)", "bom"],
       ],
     },
     machines: {
@@ -1014,6 +1027,7 @@ function renderEditorTable() {
         ["initial_family", "Нач. семейство", "text"],
         ["maintenance_start_min", "ТО старт (мин)", "nullable_number"],
         ["maintenance_end_min", "ТО конец (мин)", "nullable_number"],
+        ["blackout_windows", "Смены/ППР (мин-мин)", "blackouts"],
       ],
     },
     setups: {
@@ -1067,7 +1081,16 @@ function renderEditorTable() {
       const inp = document.createElement("input");
       inp.className = "cell-edit";
       const raw = rowObj[key];
-      inp.value = kind === "csv" ? (raw || []).join(",") : (raw ?? "");
+      if (kind === "csv") inp.value = (raw || []).join(",");
+      else if (kind === "bom")
+        inp.value = (raw || [])
+          .map((x) => `${x.material_id}:${x.qty}`)
+          .join(", ");
+      else if (kind === "blackouts")
+        inp.value = (raw || [])
+          .map((w) => `${w.start_min}-${w.end_min}`)
+          .join(", ");
+      else inp.value = raw ?? "";
       inp.addEventListener("change", () => {
         if (kind === "number") rowObj[key] = parseFloat(inp.value) || 0;
         else if (kind === "nullable_number")
@@ -1079,7 +1102,30 @@ function renderEditorTable() {
             .split(",")
             .map((s) => s.trim())
             .filter(Boolean);
-        else rowObj[key] = inp.value.trim();
+        else if (kind === "bom") {
+          rowObj[key] = inp.value
+            .split(/[,;]+/)
+            .map((s) => s.trim())
+            .filter((s) => s.includes(":"))
+            .map((s) => {
+              const [mid, q] = s.split(":");
+              return { material_id: mid.trim(), qty: parseFloat(q) || 0 };
+            })
+            .filter((x) => x.material_id && x.qty > 0);
+        } else if (kind === "blackouts") {
+          rowObj[key] = inp.value
+            .split(/[,;]+/)
+            .map((s) =>
+              s.trim().match(/^(\d+(?:\.\d+)?)\s*[-–]\s*(\d+(?:\.\d+)?)/),
+            )
+            .filter(Boolean)
+            .map((m) => ({
+              start_min: parseFloat(m[1]),
+              end_min: parseFloat(m[2]),
+              reason: "Сменный перерыв / ППР",
+            }))
+            .filter((w) => w.end_min > w.start_min);
+        } else rowObj[key] = inp.value.trim();
       });
       td.appendChild(inp);
       tr.appendChild(td);
