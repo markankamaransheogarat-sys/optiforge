@@ -13,6 +13,7 @@ from app.olap.multicube import evaluate_safe_formula
 from app.universal.models import (
     BusinessConstraint,
     DecisionVariable,
+    InfeasibilityDiagnostic,
     UniversalConstraintResult,
     UniversalModel,
 )
@@ -127,6 +128,7 @@ class HypercubeSolveResponse(BaseModel):
     hierarchy_rollups: list[dict[str, float | str]] = Field(default_factory=list)
     cells: list[HypercubeCellResult]
     binding_bottlenecks: list[UniversalConstraintResult]
+    infeasibility_diagnostics: list[InfeasibilityDiagnostic] = Field(default_factory=list)
     applied_cube_links: list[str] = Field(default_factory=list)
 
 
@@ -461,6 +463,7 @@ def compile_and_solve_hypercube(cube: HypercubeModel) -> HypercubeSolveResponse:
         hierarchy_rollups=hierarchy_rollups,
         cells=cells,
         binding_bottlenecks=binding,
+        infeasibility_diagnostics=solved.infeasibility_diagnostics,
     )
 
 

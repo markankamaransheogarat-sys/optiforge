@@ -592,6 +592,27 @@
                 База (0.0%)
               </div>
             </div>
+            <div
+              style="
+                margin-bottom: 10px;
+                border: 1px solid var(--border);
+                border-radius: 6px;
+                padding: 8px;
+                background: #fff;
+              "
+            >
+              <div class="muted" style="font-size: 11px; margin-bottom: 4px">
+                <strong
+                  >Факторный мост EBITDA (Waterfall Bridge, млн ₽) — обновляется
+                  в реальном времени при движении ползунков</strong
+                >
+              </div>
+              <svg
+                id="vdt-waterfall-svg"
+                viewBox="0 0 820 175"
+                style="width: 100%; max-height: 175px; display: block"
+              ></svg>
+            </div>
             <div id="vdt-grid" class="vdt-grid"></div>
           </div>
 
@@ -1415,6 +1436,55 @@
             </div>
           </div>
         </div>
+
+        <div class="card" style="margin-top: 12px">
+          <div class="card-head">
+            <div>
+              <h3>
+                Многокритериальный Парето-фронт (Издержки ₽ vs Выполнение сроков
+                SLA %)
+              </h3>
+              <p class="card-sub">
+                Автоматический поиск 5 оптимальных режимов от минимальной
+                стоимости переналадок до максимального OTIF SLA для выбора
+                баланса руководством.
+              </p>
+            </div>
+            <button id="btn-run-pareto" class="btn btn-primary small">
+              📈 Построить Парето-фронт (5 режимов)
+            </button>
+          </div>
+          <div id="pareto-box" class="hidden">
+            <div class="two-col">
+              <div>
+                <svg
+                  id="pareto-svg"
+                  viewBox="0 0 520 220"
+                  style="
+                    width: 100%;
+                    border: 1px solid var(--border);
+                    border-radius: 6px;
+                    background: #fff;
+                  "
+                ></svg>
+              </div>
+              <div class="table-wrap" style="max-height: 220px">
+                <table class="grid-table">
+                  <thead>
+                    <tr>
+                      <th>Режим</th>
+                      <th>Издержки</th>
+                      <th>OTIF %</th>
+                      <th>Опозд.</th>
+                      <th>Парето</th>
+                    </tr>
+                  </thead>
+                  <tbody id="pareto-tbody"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </div>
       </section>
 
       <!-- ЛИСТ 7: УНИВЕРСАЛЬНЫЙ КОНСТРУКТОР БИЗНЕСА (HiGHS MILP / БАНК / БЮДЖЕТ / РЕСУРСЫ) -->
@@ -2200,6 +2270,54 @@
                   📥 .XLSX (Мультилист)
                 </button>
               </div>
+            </div>
+
+            <div
+              id="hc-infeasible-box"
+              class="hidden"
+              style="
+                background: #fef2f2;
+                border: 1px solid #fecaca;
+                border-radius: 6px;
+                padding: 10px 12px;
+                margin-bottom: 10px;
+              "
+            >
+              <strong style="color: #991b1b; font-size: 12.5px"
+                >⚠ Диагностика конфликтов (Elastic Relaxation IIS — чего не
+                хватает для сходимости):</strong
+              >
+              <ul
+                id="hc-infeasible-list"
+                style="
+                  margin: 6px 0 0 18px;
+                  padding: 0;
+                  font-size: 12px;
+                  color: #7f1d1d;
+                "
+              ></ul>
+            </div>
+
+            <div
+              style="
+                margin-bottom: 12px;
+                border: 1px solid var(--border);
+                border-radius: 6px;
+                padding: 8px;
+                background: #fff;
+              "
+            >
+              <div class="muted" style="font-size: 11px; margin-bottom: 4px">
+                <strong
+                  >Динамика ключевых показателей по горизонтам планирования
+                  (Rollup Chart)</strong
+                >
+              </div>
+              <svg
+                id="hc-trend-svg"
+                viewBox="0 0 820 190"
+                style="width: 100%; max-height: 190px; display: block"
+              ></svg>
             </div>
 
             <div style="margin-bottom: 10px">

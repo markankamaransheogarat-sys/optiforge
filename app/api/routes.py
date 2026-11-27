@@ -30,6 +30,7 @@ from app.domain.models import (
 from app.engine.compiled import compile_problem
 from app.engine.montecarlo import run_monte_carlo_stress_test
 from app.engine.neural import NeuroSchedulePolicy, train_neural_policy
+from app.engine.pareto import ParetoFrontierResponse, compute_pareto_frontier
 from app.integrations.connectors import (
     fetch_http_json_table,
     fetch_sql_table,
@@ -903,6 +904,14 @@ async def monte_carlo_stress_test(
         simulations=max(20, min(simulations, 500)),
         duration_cv=max(0.02, min(duration_cv, 0.5)),
     )
+
+
+@router.post("/schedule/{dataset_id}/pareto")
+async def compute_aps_pareto_frontier(dataset_id: str, request: Request) -> ParetoFrontierResponse:
+    """Compute multi-objective Cost vs OTIF SLA Pareto trade-off frontier."""
+    _, repo, policy, _ = _deps(request)
+    ds = repo.get_dataset(dataset_id)
+    return compute_pareto_frontier(ds, policy)
 
 
 # --- Universal Business & Financial Mix Optimizer (HiGHS LP/MILP + Nonlinear) ---

@@ -187,3 +187,52 @@ async def test_postgres_ddl_bootstrap_adapter(monkeypatch: pytest.MonkeyPatch) -
     assert any("CREATE TABLE IF NOT EXISTS hypercubes" in s for s in executed_sql)
     assert any("CREATE TABLE IF NOT EXISTS workspace_roles" in s for s in executed_sql)
     assert any("CREATE TABLE IF NOT EXISTS universal_jobs" in s for s in executed_sql)
+
+
+def test_elastic_infeasibility_iis_and_aps_pareto_frontier(tmp_path: Path) -> None:
+    """Verify Elastic Relaxation IIS pinpoints exact shortfall & APS Pareto computes 5 trade-offs."""
+    from app.universal.models import BusinessConstraint, DecisionVariable, UniversalModel
+    from app.universal.solver import solve_universal_model
+
+    # Conflicting constraint: DEMAND >= 150 while CAP <= 100 -> exact shortage is 50 units
+    bad_model = UniversalModel(
+        id="inf_1",
+        name="Impossible Demand",
+        variables=[
+            DecisionVariable(id="X1", name="Линия 1", lower_bound=0, upper_bound=200, obj_coeff=10),
+        ],
+        constraints=[
+            BusinessConstraint(
+                id="CAP", name="Мощность <= 100", operator="<=", rhs=100.0, coefficients={"X1": 1.0}
+            ),
+            BusinessConstraint(
+                id="MIN_DEMAND",
+                name="Спрос >= 150",
+                operator=">=",
+                rhs=150.0,
+                coefficients={"X1": 1.0},
+            ),
+        ],
+    )
+    res_inf = solve_universal_model(bad_model)
+    assert res_inf.status == "INFEASIBLE"
+    assert len(res_inf.infeasibility_diagnostics) >= 1
+    assert sum(d.shortage_amount for d in res_inf.infeasibility_diagnostics) == pytest.approx(
+        50.0, abs=1e-2
+    )
+
+    # API test for APS Pareto Frontier (5 points)
+    cfg = Settings(
+        data_dir=tmp_path,
+        db_path=tmp_path / "pareto.db",
+        neural_weights_path=tmp_path / "nn.npz",
+    )
+    app = create_app(cfg)
+    with TestClient(app) as client:
+        onb = client.post("/api/onboarding/demo-holding").json()
+        ds_id = onb["dataset_id"]
+        r_par = client.post(f"/api/schedule/{ds_id}/pareto")
+        assert r_par.status_code == 200
+        pts = r_par.json()["points"]
+        assert len(pts) == 5
+        assert any(p["is_pareto_optimal"] for p in pts)

@@ -99,6 +99,17 @@ class UniversalConstraintResult(BaseModel):
     shadow_price: float | None = None
 
 
+class InfeasibilityDiagnostic(BaseModel):
+    """Exact Elastic-LP shortfall explaining why an INFEASIBLE model has no solution."""
+
+    constraint_id: str
+    constraint_name: str
+    operator: str
+    rhs: float
+    shortage_amount: float
+    recommendation: str
+
+
 class UniversalSolveResult(BaseModel):
     """Full mathematical & business insight output from the Universal Solver."""
 
@@ -114,6 +125,7 @@ class UniversalSolveResult(BaseModel):
     variables: list[UniversalVariableResult]
     constraints: list[UniversalConstraintResult]
     bottleneck_insights: list[str]
+    infeasibility_diagnostics: list[InfeasibilityDiagnostic] = Field(default_factory=list)
     solved_at: str | None = None
 
 

@@ -10,6 +10,7 @@ from scipy.optimize import Bounds, LinearConstraint, linprog, milp, minimize
 
 from app.domain.errors import DatasetValidationError
 from app.universal.models import (
+    InfeasibilityDiagnostic,
     UniversalConstraintResult,
     UniversalModel,
     UniversalSolveResult,
@@ -18,6 +19,79 @@ from app.universal.models import (
 from app.universal.templates import list_universal_templates
 
 __all__ = ["list_universal_templates", "solve_universal_model"]
+
+
+def _diagnose_infeasibility(
+    model: UniversalModel,
+    A: np.ndarray,
+) -> list[InfeasibilityDiagnostic]:
+    """Run Elastic Relaxation LP (minimum slack sum) to pinpoint exact conflicting limits."""
+    n_v = len(model.variables)
+    n_c = len(model.constraints)
+    if n_c == 0 or n_v == 0:
+        return []
+
+    c_el = np.concatenate([np.zeros(n_v, dtype=np.float64), np.ones(2 * n_c, dtype=np.float64)])
+    bounds_el = [(v.lower_bound, v.upper_bound) for v in model.variables] + [(0.0, None)] * (
+        2 * n_c
+    )
+
+    a_ub_rows, b_ub_vals = [], []
+    a_eq_rows, b_eq_vals = [], []
+    for ci, con in enumerate(model.constraints):
+        s_pos = np.zeros(n_c, dtype=np.float64)
+        s_neg = np.zeros(n_c, dtype=np.float64)
+        if con.operator == "<=":
+            s_pos[ci] = -1.0
+            a_ub_rows.append(np.concatenate([A[ci], s_pos, s_neg]))
+            b_ub_vals.append(con.rhs)
+        elif con.operator == ">=":
+            s_neg[ci] = -1.0
+            a_ub_rows.append(np.concatenate([-A[ci], s_pos, s_neg]))
+            b_ub_vals.append(-con.rhs)
+        else:
+            s_pos[ci] = -1.0
+            s_neg[ci] = 1.0
+            a_eq_rows.append(np.concatenate([A[ci], s_pos, s_neg]))
+            b_eq_vals.append(con.rhs)
+
+    el_res = linprog(
+        c=c_el,
+        A_ub=np.vstack(a_ub_rows) if a_ub_rows else None,
+        b_ub=np.array(b_ub_vals) if b_ub_vals else None,
+        A_eq=np.vstack(a_eq_rows) if a_eq_rows else None,
+        b_eq=np.array(b_eq_vals) if b_eq_vals else None,
+        bounds=bounds_el,
+        method="highs",
+    )
+    if not el_res.success or el_res.x is None:
+        return []
+
+    diags: list[InfeasibilityDiagnostic] = []
+    s_p = el_res.x[n_v : n_v + n_c]
+    s_n = el_res.x[n_v + n_c :]
+    for ci, con in enumerate(model.constraints):
+        gap = max(float(s_p[ci]), float(s_n[ci]))
+        if gap > 1e-4:
+            if con.operator == "<=":
+                rec = f"Увеличьте лимит до {con.rhs + gap:,.2f} (не хватает +{gap:,.2f}) или снизьте нижние границы"
+            elif con.operator == ">=":
+                rec = f"Снизьте минимум до {con.rhs - gap:,.2f} (разрыв {gap:,.2f}) или расширьте мощности"
+            else:
+                direction = "+" if s_p[ci] >= s_n[ci] else "−"
+                rec = f"Скорректируйте баланс на {direction}{gap:,.2f} (текущий RHS={con.rhs:,.2f})"
+            diags.append(
+                InfeasibilityDiagnostic(
+                    constraint_id=con.id,
+                    constraint_name=con.name,
+                    operator=con.operator,
+                    rhs=con.rhs,
+                    shortage_amount=round(gap, 4),
+                    recommendation=rec,
+                )
+            )
+    diags.sort(key=lambda d: d.shortage_amount, reverse=True)
+    return diags
 
 
 def solve_universal_model(model: UniversalModel) -> UniversalSolveResult:
@@ -250,6 +324,17 @@ def solve_universal_model(model: UniversalModel) -> UniversalSolveResult:
     now_iso = datetime.now(UTC).isoformat()
 
     if x_sol is None or status == "INFEASIBLE":
+        diags = _diagnose_infeasibility(model, A)
+        inf_insights = (
+            [
+                f"Конфликт «{d.constraint_name}»: разрыв {d.shortage_amount:g} — {d.recommendation}"
+                for d in diags[:5]
+            ]
+            if diags
+            else [
+                "Решения не существует: проверьте противоречивые ограничения (или нижние > верхних границ)."
+            ]
+        )
         return UniversalSolveResult(
             model_id=model.id,
             model_name=model.name,
@@ -262,9 +347,8 @@ def solve_universal_model(model: UniversalModel) -> UniversalSolveResult:
             runtime_sec=round(time.monotonic() - t0, 4),
             variables=[],
             constraints=[],
-            bottleneck_insights=[
-                "Решения не существует: проверьте противоречивые ограничения (например, минимум спроса превышает доступный лимит)."
-            ],
+            bottleneck_insights=inf_insights,
+            infeasibility_diagnostics=diags,
             solved_at=now_iso,
         )
 

@@ -89,6 +89,7 @@ def test_real_browser_e2e_cockpit_universal_bom_blackouts_gantt(tmp_path: Path) 
             slider.fill("35")
             slider.dispatch_event("input")
             assert page.inner_text("#vdt-root-val") != root_before
+            assert page.locator("#vdt-waterfall-svg rect").count() >= 5
 
             # 2) Universal Constructor: Load template -> Solve -> Save -> OptiFlow Workflow -> Breakback -> Copilot Memo
             page.click('.wb-tab[data-sheet="universal"]')
@@ -174,10 +175,18 @@ def test_real_browser_e2e_cockpit_universal_bom_blackouts_gantt(tmp_path: Path) 
             assert page.locator("#hc-hierarchy-tbody tr").count() >= 4
             assert page.locator("#hc-cells-tbody tr").count() == 24
             assert page.locator("#hc-overrides-tbody tr").count() >= 1
+            assert page.locator("#hc-trend-svg rect").count() >= 6
             page.wait_for_function(
                 "document.querySelectorAll('#hc-saved-select option').length >= 2",
                 timeout=5000,
             )
+
+            # 3d) AI Sheet -> Pareto Frontier Cost vs SLA chart
+            page.click('.wb-tab[data-sheet="ai"]')
+            page.click("#btn-run-pareto")
+            page.wait_for_selector("#pareto-tbody tr", timeout=15000)
+            assert page.locator("#pareto-tbody tr").count() == 5
+            assert page.locator("#pareto-svg circle").count() == 5
 
             page.click("#btn-saas-arch")
             page.wait_for_selector("#saas-modal:not(.hidden)", timeout=5000)

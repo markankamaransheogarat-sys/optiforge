@@ -315,11 +315,77 @@
   let currentDriverTree = null;
   const vdtSliders = {};
 
+  function renderVdtWaterfall(items, liveRoot) {
+    const svg = byId("vdt-waterfall-svg");
+    if (!svg || !items.length) return;
+    const W = 820;
+    const H = 175;
+    const padL = 42;
+    const padR = 16;
+    const padT = 18;
+    const padB = 34;
+    const plotW = W - padL - padR;
+    const plotH = H - padT - padB;
+
+    const bars = [];
+    let running = 0.0;
+    for (const it of items) {
+      const start = running;
+      running += it.delta;
+      bars.push({
+        label: it.label,
+        start,
+        end: running,
+        val: it.delta,
+        total: false,
+      });
+    }
+    bars.push({
+      label: "EBITDA",
+      start: 0,
+      end: liveRoot,
+      val: liveRoot,
+      total: true,
+    });
+
+    let minV = 0;
+    let maxV = 10;
+    for (const b of bars) {
+      minV = Math.min(minV, b.start, b.end);
+      maxV = Math.max(maxV, b.start, b.end);
+    }
+    const span = Math.max(maxV - minV, 1.0);
+    const yOf = (v) => padT + plotH - ((v - minV) / span) * plotH;
+    const slotW = plotW / bars.length;
+    const barW = Math.min(72, slotW * 0.62);
+
+    const zeroY = yOf(0);
+    let out = `<line x1="${padL}" y1="${zeroY.toFixed(1)}" x2="${W - padR}" y2="${zeroY.toFixed(1)}" stroke="#94a3b8" stroke-dasharray="3 3" />`;
+
+    bars.forEach((b, idx) => {
+      const x = padL + idx * slotW + (slotW - barW) / 2;
+      const yTop = Math.min(yOf(b.start), yOf(b.end));
+      const hRect = Math.max(3, Math.abs(yOf(b.end) - yOf(b.start)));
+      const fill = b.total ? "#0f172a" : b.val >= 0 ? "#059669" : "#dc2626";
+      const valTxt = `${b.total || b.val < 0 ? "" : "+"}${b.val.toFixed(1)}`;
+      out += `<rect x="${x.toFixed(1)}" y="${yTop.toFixed(1)}" width="${barW.toFixed(1)}" height="${hRect.toFixed(1)}" rx="3" fill="${fill}" />`;
+      out += `<text x="${(x + barW / 2).toFixed(1)}" y="${Math.max(11, yTop - 4).toFixed(1)}" text-anchor="middle" font-size="10.5" font-family="JetBrains Mono, monospace" font-weight="600" fill="${fill}">${esc(valTxt)}</text>`;
+      out += `<text x="${(x + barW / 2).toFixed(1)}" y="${H - 12}" text-anchor="middle" font-size="10" fill="#475569">${esc(b.label.slice(0, 14))}</text>`;
+      if (idx < bars.length - 1) {
+        const nextX = padL + (idx + 1) * slotW + (slotW - barW) / 2;
+        const connY = yOf(b.end);
+        out += `<line x1="${(x + barW).toFixed(1)}" y1="${connY.toFixed(1)}" x2="${nextX.toFixed(1)}" y2="${connY.toFixed(1)}" stroke="#cbd5e1" stroke-dasharray="2 2" />`;
+      }
+    });
+    svg.innerHTML = out;
+  }
+
   function recomputeDriverTreeLive() {
     if (!currentDriverTree) return;
     const nodes = currentDriverTree.nodes || [];
     const groups = nodes.filter((n) => n.parent_id === "ROOT_EBITDA");
     let rootDelta = 0;
+    const waterfallItems = [];
 
     for (const g of groups) {
       const children = nodes.filter((n) => n.parent_id === g.id);
@@ -343,6 +409,10 @@
         if (pctEl) pctEl.textContent = `${pct >= 0 ? "+" : ""}${pct}%`;
       }
       rootDelta += (gLive - g.base_value) * g.sign;
+      waterfallItems.push({
+        label: g.label.split("(")[0].trim(),
+        delta: gLive * g.sign,
+      });
       const gEl = document.querySelector(`[data-vdt-grp="${g.id}"]`);
       if (gEl) {
         gEl.textContent = `${g.sign < 0 ? "−" : "+"}${gLive.toFixed(2)} ${g.unit}`;
@@ -357,6 +427,7 @@
       rootDeltaEl.textContent = `Δ: ${rootDelta >= 0 ? "+" : ""}${rootDelta.toFixed(2)} млн ₽`;
       rootDeltaEl.className = `tag ${rootDelta > 0.01 ? "tag-ok" : rootDelta < -0.01 ? "tag-err" : ""} mono`;
     }
+    renderVdtWaterfall(waterfallItems, liveRoot);
   }
 
   function renderDriverTree() {
@@ -663,6 +734,7 @@
 
     byId("btn-olap-add-formula")?.addEventListener("click", addOlapFormula);
     byId("btn-run-montecarlo")?.addEventListener("click", runMonteCarlo);
+    byId("btn-run-pareto")?.addEventListener("click", runParetoFrontier);
 
     byId("btn-auth-open")?.addEventListener("click", () => {
       byId("auth-raw-token").value =
@@ -1449,6 +1521,161 @@
     }
   }
 
+  async function runParetoFrontier() {
+    if (!state.activeDataset) {
+      return toast("Сначала выберите модель производственного цеха", "err");
+    }
+    const btn = byId("btn-run-pareto");
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = "Расчёт Парето (5 режимов)...";
+    }
+    try {
+      const rep = await apiFetch(
+        `/api/schedule/${encodeURIComponent(state.activeDataset.id)}/pareto`,
+        { method: "POST" },
+      );
+      const box = byId("pareto-box");
+      const tbody = byId("pareto-tbody");
+      const svg = byId("pareto-svg");
+      box?.classList.remove("hidden");
+      const pts = rep.points || [];
+      if (tbody) {
+        tbody.innerHTML = pts
+          .map(
+            (p) => `
+            <tr>
+              <td><strong>${esc(p.label)}</strong></td>
+              <td class="mono">${fmtCost(p.total_cost)} ₽</td>
+              <td class="mono"><strong>${p.on_time_pct}%</strong></td>
+              <td class="mono">${p.late_jobs_count}</td>
+              <td>${p.is_pareto_optimal ? '<span class="tag tag-ok">Парето №1</span>' : '<span class="tag">Домин.</span>'}</td>
+            </tr>
+          `,
+          )
+          .join("");
+      }
+      if (svg && pts.length) {
+        const W = 520;
+        const H = 220;
+        const padL = 56;
+        const padR = 20;
+        const padT = 18;
+        const padB = 34;
+        const minC = Math.min(...pts.map((p) => p.total_cost));
+        const maxC = Math.max(...pts.map((p) => p.total_cost), minC + 1);
+        const minO = Math.max(
+          0,
+          Math.min(...pts.map((p) => p.on_time_pct)) - 5,
+        );
+        const maxO = 102;
+        const xOf = (c) =>
+          padL + ((c - minC) / Math.max(maxC - minC, 1)) * (W - padL - padR);
+        const yOf = (o) =>
+          padT +
+          (1 - (o - minO) / Math.max(maxO - minO, 1)) * (H - padT - padB);
+
+        const sorted = [...pts].sort((a, b) => a.total_cost - b.total_cost);
+        const poly = sorted
+          .map(
+            (p) =>
+              `${xOf(p.total_cost).toFixed(1)},${yOf(p.on_time_pct).toFixed(1)}`,
+          )
+          .join(" ");
+        let g = `<line x1="${padL}" y1="${H - padB}" x2="${W - padR}" y2="${H - padB}" stroke="#94a3b8" />`;
+        g += `<line x1="${padL}" y1="${padT}" x2="${padL}" y2="${H - padB}" stroke="#94a3b8" />`;
+        g += `<text x="${W / 2}" y="${H - 8}" text-anchor="middle" font-size="10.5" fill="#475569">Издержки (₽)</text>`;
+        g += `<text x="12" y="${H / 2}" transform="rotate(-90 12 ${H / 2})" text-anchor="middle" font-size="10.5" fill="#475569">OTIF SLA %</text>`;
+        g += `<polyline fill="none" stroke="#2563eb" stroke-width="2" points="${poly}" />`;
+        for (const p of pts) {
+          const cx = xOf(p.total_cost);
+          const cy = yOf(p.on_time_pct);
+          const col = p.is_pareto_optimal ? "#059669" : "#d97706";
+          g += `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="5.5" fill="${col}" stroke="#fff" stroke-width="1.5" />`;
+          g += `<text x="${cx.toFixed(1)}" y="${(cy - 8).toFixed(1)}" text-anchor="middle" font-size="9.5" font-family="JetBrains Mono, monospace" fill="#0f172a">${p.on_time_pct}%</text>`;
+        }
+        svg.innerHTML = g;
+      }
+      toast("Парето-фронт Cost vs SLA построен");
+    } catch (err) {
+      toast(err.message, "err");
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = "📈 Построить Парето-фронт (5 режимов)";
+      }
+    }
+  }
+
+  function renderHypercubeTrendChart(res) {
+    const svg = byId("hc-trend-svg");
+    if (!svg || !res || !res.period_totals || !res.period_totals.length) return;
+    const pts = res.period_totals;
+    const measures = (activeCube?.measures || []).slice(0, 3);
+    if (!measures.length) return;
+
+    const W = 820;
+    const H = 190;
+    const padL = 52;
+    const padR = 20;
+    const padT = 22;
+    const padB = 34;
+    const plotW = W - padL - padR;
+    const plotH = H - padT - padB;
+
+    let minV = 0;
+    let maxV = 10;
+    for (const pt of pts) {
+      for (const m of measures) {
+        const v = Number(pt[m.id] ?? 0);
+        minV = Math.min(minV, v);
+        maxV = Math.max(maxV, v);
+      }
+    }
+    const span = Math.max(maxV - minV, 1);
+    const yOf = (v) => padT + plotH - ((v - minV) / span) * plotH;
+    const zeroY = yOf(0);
+    const colors = ["#2563eb", "#059669", "#7c3aed"];
+    const slotW = plotW / pts.length;
+    const barM = measures.slice(0, 2);
+    const bW = Math.min(24, (slotW * 0.65) / Math.max(barM.length, 1));
+
+    let g = `<line x1="${padL}" y1="${zeroY.toFixed(1)}" x2="${W - padR}" y2="${zeroY.toFixed(1)}" stroke="#94a3b8" />`;
+    measures.forEach((m, mi) => {
+      g += `<rect x="${padL + mi * 145}" y="4" width="10" height="10" rx="2" fill="${colors[mi]}" />`;
+      g += `<text x="${padL + mi * 145 + 14}" y="13" font-size="10.5" fill="#1e293b">${esc(m.id)} (${esc(m.name.slice(0, 14))})</text>`;
+    });
+
+    pts.forEach((pt, pi) => {
+      const cx = padL + pi * slotW + slotW / 2;
+      barM.forEach((m, mi) => {
+        const v = Number(pt[m.id] ?? 0);
+        const x = cx - (barM.length * bW) / 2 + mi * (bW + 2);
+        const y = Math.min(zeroY, yOf(v));
+        const h = Math.max(2, Math.abs(yOf(v) - zeroY));
+        g += `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${bW.toFixed(1)}" height="${h.toFixed(1)}" rx="2" fill="${colors[mi]}" opacity="0.88" />`;
+      });
+      g += `<text x="${cx.toFixed(1)}" y="${H - 12}" text-anchor="middle" font-size="10.5" font-family="JetBrains Mono, monospace" fill="#475569">${esc(pt.period)}</text>`;
+    });
+
+    if (measures[2]) {
+      const mLine = measures[2];
+      const linePts = pts
+        .map(
+          (pt, pi) =>
+            `${(padL + pi * slotW + slotW / 2).toFixed(1)},${yOf(Number(pt[mLine.id] ?? 0)).toFixed(1)}`,
+        )
+        .join(" ");
+      g += `<polyline fill="none" stroke="${colors[2]}" stroke-width="2.5" points="${linePts}" />`;
+      pts.forEach((pt, pi) => {
+        const cx = padL + pi * slotW + slotW / 2;
+        const cy = yOf(Number(pt[mLine.id] ?? 0));
+        g += `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="4" fill="${colors[2]}" stroke="#fff" stroke-width="1.2" />`;
+      });
+    }
+    svg.innerHTML = g;
+  }
+
   function renderHypercubeResults(res) {
     lastHypercubeResult = res;
     const box = byId("hc-results-box");
@@ -1457,8 +1684,29 @@
     const st = byId("hc-res-status");
     if (st) {
       st.textContent = res.status;
-      st.className = `tag ${res.status === "OPTIMAL" ? "tag-ok" : "tag-warn"} mono`;
+      st.className = `tag ${res.status === "OPTIMAL" ? "tag-ok" : "tag-err"} mono`;
     }
+    const infBox = byId("hc-infeasible-box");
+    const infList = byId("hc-infeasible-list");
+    if (infBox && infList) {
+      if (
+        res.status === "INFEASIBLE" &&
+        res.infeasibility_diagnostics &&
+        res.infeasibility_diagnostics.length
+      ) {
+        infBox.classList.remove("hidden");
+        infList.innerHTML = res.infeasibility_diagnostics
+          .map(
+            (d) =>
+              `<li><strong>${esc(d.constraint_name)}</strong> (${esc(d.operator)} ${d.rhs}): разрыв <strong>${d.shortage_amount}</strong> — ${esc(d.recommendation)}</li>`,
+          )
+          .join("");
+      } else {
+        infBox.classList.add("hidden");
+        infList.innerHTML = "";
+      }
+    }
+    renderHypercubeTrendChart(res);
     byId("hc-res-obj").textContent = `Цель: ${fmtCost(res.objective_value)}`;
     const linkInfo =
       res.applied_cube_links && res.applied_cube_links.length
