@@ -62,6 +62,35 @@ class OptiForgeRepository:
 
                 CREATE INDEX IF NOT EXISTS idx_runs_dataset_created
                 ON optimization_runs(dataset_id, created_at DESC);
+
+                CREATE TABLE IF NOT EXISTS script_logs (
+                    log_id TEXT PRIMARY KEY,
+                    dataset_id TEXT,
+                    script_code TEXT NOT NULL,
+                    script_name TEXT NOT NULL,
+                    category TEXT NOT NULL,
+                    username TEXT NOT NULL DEFAULT 'planner@optiforge',
+                    status TEXT NOT NULL,
+                    duration_sec REAL NOT NULL,
+                    rows_processed INTEGER NOT NULL DEFAULT 0,
+                    error_count INTEGER NOT NULL DEFAULT 0,
+                    summary TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS import_errors (
+                    error_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    log_id TEXT NOT NULL,
+                    source_name TEXT NOT NULL,
+                    row_num INTEGER NOT NULL DEFAULT 0,
+                    column_name TEXT NOT NULL DEFAULT '',
+                    raw_value TEXT NOT NULL DEFAULT '',
+                    message TEXT NOT NULL,
+                    FOREIGN KEY (log_id) REFERENCES script_logs(log_id) ON DELETE CASCADE
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_script_logs_created
+                ON script_logs(created_at DESC);
                 """
             )
 
@@ -213,3 +242,96 @@ class OptiForgeRepository:
                 }
             )
         return out
+
+    def record_script_log(
+        self,
+        *,
+        script_code: str,
+        script_name: str,
+        category: str,
+        status: str,
+        duration_sec: float,
+        rows_processed: int = 0,
+        dataset_id: str | None = None,
+        username: str = "planner@optiforge.local",
+        summary: str = "",
+        errors: list[dict] | None = None,
+    ) -> str:
+        """Persist a script execution audit record and optional row-level import errors."""
+        log_id = f"log-{uuid.uuid4().hex[:10]}"
+        err_list = errors or []
+        now = datetime.now(UTC).isoformat()
+        with self._conn() as conn:
+            conn.execute(
+                """
+                INSERT INTO script_logs
+                (log_id, dataset_id, script_code, script_name, category, username,
+                 status, duration_sec, rows_processed, error_count, summary, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    log_id,
+                    dataset_id,
+                    script_code,
+                    script_name,
+                    category,
+                    username,
+                    status,
+                    round(duration_sec, 3),
+                    rows_processed,
+                    len(err_list),
+                    summary,
+                    now,
+                ),
+            )
+            for err in err_list[:500]:
+                conn.execute(
+                    """
+                    INSERT INTO import_errors
+                    (log_id, source_name, row_num, column_name, raw_value, message)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        log_id,
+                        str(err.get("source_name") or ""),
+                        int(err.get("row_num") or 0),
+                        str(err.get("column_name") or ""),
+                        str(err.get("raw_value") or ""),
+                        str(err.get("message") or ""),
+                    ),
+                )
+        return log_id
+
+    def list_script_logs(self, limit: int = 50) -> list[dict]:
+        """Fetch recent script execution logs for the D01.01 audit grid."""
+        with self._conn() as conn:
+            rows = conn.execute(
+                """
+                SELECT log_id, dataset_id, script_code, script_name, category, username,
+                       status, duration_sec, rows_processed, error_count, summary, created_at
+                FROM script_logs
+                ORDER BY created_at DESC
+                LIMIT ?
+                """,
+                (limit,),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def get_log_errors(self, log_id: str) -> list[dict]:
+        """Fetch detailed row-level errors for a specific script log entry."""
+        with self._conn() as conn:
+            exists = conn.execute(
+                "SELECT 1 FROM script_logs WHERE log_id = ?", (log_id,)
+            ).fetchone()
+            if exists is None:
+                raise ResourceNotFoundError(f"Запись журнала '{log_id}' не найдена")
+            rows = conn.execute(
+                """
+                SELECT error_id, log_id, source_name, row_num, column_name, raw_value, message
+                FROM import_errors
+                WHERE log_id = ?
+                ORDER BY error_id ASC
+                """,
+                (log_id,),
+            ).fetchall()
+        return [dict(r) for r in rows]

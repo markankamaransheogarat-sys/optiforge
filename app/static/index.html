@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>OptiForge APS — Промышленное планирование производства</title>
+    <title>OptiForge Enterprise — IBP / EPM / APS Платформа планирования</title>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
@@ -13,70 +13,159 @@
     <link rel="stylesheet" href="/static/styles.css" />
   </head>
   <body>
-    <div class="ambient-glow"></div>
-
-    <!-- Верхняя панель управления -->
-    <header class="topbar">
-      <div class="brand">
-        <div class="brand-mark">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
-            <path
-              d="M4 6h10M4 12h16M4 18h7"
+    <!-- Верхнее системное меню в стиле корпоративного EPM -->
+    <nav class="sysbar">
+      <div class="sysbar-left">
+        <div class="brand-box" title="OptiForge Enterprise EPM/APS">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none">
+            <rect
+              x="3"
+              y="3"
+              width="7"
+              height="7"
+              rx="1"
               stroke="currentColor"
-              stroke-width="2.2"
+              stroke-width="2"
+            />
+            <rect
+              x="14"
+              y="3"
+              width="7"
+              height="7"
+              rx="1"
+              stroke="#38bdf8"
+              stroke-width="2"
+            />
+            <rect
+              x="3"
+              y="14"
+              width="7"
+              height="7"
+              rx="1"
+              stroke="currentColor"
+              stroke-width="2"
+            />
+            <path
+              d="M14 17.5h7M17.5 14v7"
+              stroke="#10b981"
+              stroke-width="2"
               stroke-linecap="round"
             />
-            <circle cx="18" cy="6" r="2.5" fill="#10b981" />
-            <circle cx="15" cy="18" r="2.5" fill="#38bdf8" />
           </svg>
+          <span>OPTIFORGE</span>
         </div>
-        <div>
-          <div class="brand-title">
-            OPTIFORGE <span class="badge-pro">APS / IBP</span>
+
+        <div class="menu-items">
+          <div class="menu-dd">
+            <button class="menu-trigger">Оптимизация ▾</button>
+            <div class="menu-panel">
+              <button id="menu-run-opt">
+                ▶ Упаковать производственный план
+              </button>
+              <button id="menu-run-bench">
+                ▤ Сравнить все 7 алгоритмов (Бенчмарк)
+              </button>
+              <button id="menu-goto-weights">
+                ⚙ Экономические веса и целевая функция
+              </button>
+            </div>
           </div>
-          <div class="brand-sub">
-            ALNS + Имитация отжига + ATCS + Нейросеть NeuroSchedule
+
+          <div class="menu-dd">
+            <button class="menu-trigger">Макросы и Интеграции ▾</button>
+            <div class="menu-panel">
+              <div class="menu-section">Получить данные (Импорт)</div>
+              <label class="menu-file-item"
+                >📄 Excel (.xlsx) / CSV с маппингом<input
+                  id="menu-file-input"
+                  type="file"
+                  accept=".xlsx,.csv,.tsv,.json"
+                  hidden
+              /></label>
+              <button id="menu-paste-open">
+                📋 Вставить таблицу из Excel (Ctrl+V)
+              </button>
+              <button id="menu-sql-open">
+                🗄 PostgreSQL / SQLite (OLTP-запрос)
+              </button>
+              <button id="menu-http-open">
+                🌐 REST API / Веб-источник (JSON)
+              </button>
+              <div class="menu-divider"></div>
+              <div class="menu-section">Отправить / ИИ</div>
+              <button id="menu-export-xlsx">
+                📥 Выгрузить план и KPI в .XLSX
+              </button>
+              <button id="menu-train-nn">
+                🧠 Дообучить нейросеть NeuroSchedule
+              </button>
+            </div>
           </div>
+
+          <button class="menu-trigger" data-jump="dimensions">Измерения</button>
+          <button class="menu-trigger" data-jump="multicube">Мультикуб</button>
+          <button class="menu-trigger" data-jump="gantt">Визуализация</button>
+          <button class="menu-trigger" data-jump="d01">
+            Центр аудита (D01.01)
+          </button>
         </div>
       </div>
 
-      <div class="command-controls">
-        <div class="control-group">
-          <label for="dataset-select">Проект / Вводные</label>
-          <div style="display: flex; gap: 6px">
+      <div class="sysbar-right">
+        <span class="sys-badge mono" id="sys-version-pill"
+          >EPM/APS v2.0 • OLAP + OLTP</span
+        >
+      </div>
+    </nav>
+
+    <!-- Панель контекста модели и запуска расчёта -->
+    <header class="toolbar">
+      <div class="toolbar-left">
+        <div class="model-title">
+          <strong id="active-model-title"
+            >Рабочее пространство (выберите или загрузите модель)</strong
+          >
+          <span id="active-model-sub" class="muted"
+            >Универсальный конструктор планирования производства и цепочек
+            поставок</span
+          >
+        </div>
+      </div>
+
+      <div class="toolbar-controls">
+        <div class="ctrl-grp">
+          <label for="dataset-select">Активная модель</label>
+          <div style="display: flex; gap: 4px">
             <select
               id="dataset-select"
               class="ctrl-select"
-              style="min-width: 210px"
+              style="min-width: 220px"
             ></select>
             <button
               id="btn-delete-dataset"
-              class="btn btn-ghost small"
-              title="Удалить текущий проект"
+              class="btn btn-outline small"
+              title="Удалить модель"
               disabled
-              style="height: 34px"
             >
-              🗑
+              ✕
             </button>
           </div>
         </div>
 
-        <div class="control-group">
-          <label for="method-select">Алгоритм оптимизации</label>
+        <div class="ctrl-grp">
+          <label for="method-select">Алгоритм</label>
           <select id="method-select" class="ctrl-select">
-            <option value="neuro_alns" selected>
-              Neuro-ALNS (Гибрид ALNS + ИИ)
-            </option>
+            <option value="neuro_alns" selected>Neuro-ALNS (ALNS + ИИ)</option>
             <option value="alns">ALNS + Имитация отжига</option>
             <option value="atcs">ATCS (Западный стандарт APS)</option>
-            <option value="min_setup">Min-Setup (Минимум моек)</option>
+            <option value="min_setup">Min-Setup (Минимум переналадок)</option>
             <option value="wspt">WSPT (Вес / Длительность)</option>
             <option value="edd">EDD (По сроку сдачи)</option>
             <option value="spt">SPT (Короткие первыми)</option>
           </select>
         </div>
 
-        <div class="control-group compact">
+        <div class="ctrl-grp compact">
           <label for="time-limit"
             >Лимит <span id="time-limit-val" class="mono">3.0с</span></label
           >
@@ -90,8 +179,8 @@
           />
         </div>
 
-        <div class="control-group compact">
-          <label for="workers-select">Потоки CPU</label>
+        <div class="ctrl-grp compact">
+          <label for="workers-select">Потоки</label>
           <select id="workers-select" class="ctrl-select">
             <option value="1">1 ядро</option>
             <option value="2" selected>2 ядра</option>
@@ -100,210 +189,310 @@
         </div>
 
         <button id="btn-run" class="btn btn-primary" disabled>
-          <span class="btn-dot"></span>
-          <span id="btn-run-label">Упаковать план</span>
+          Упаковать план
         </button>
-
-        <button
-          id="btn-export-xlsx"
-          class="btn btn-secondary"
-          disabled
-          title="Выгрузить план и KPI в Excel (.xlsx)"
-        >
+        <button id="btn-export-xlsx" class="btn btn-burgundy" disabled>
           Экспорт .XLSX
         </button>
-
-        <label
-          class="btn btn-ghost upload-trigger"
-          title="Загрузить Excel (.xlsx) или CSV с маппингом колонок"
-        >
-          Загрузить файл
-          <input
-            id="file-upload-input"
-            type="file"
-            accept=".xlsx,.csv,.tsv,.json"
-            hidden
-          />
-        </label>
       </div>
     </header>
 
-    <main class="shell">
-      <!-- Живая полоса телеметрии -->
-      <section id="status-strip" class="status-strip hidden">
-        <div class="status-left">
-          <span class="pulse-ring"></span>
-          <span id="status-text" class="mono"
-            >Выполняется поиск оптимального расписания...</span
-          >
-        </div>
-        <div class="status-metrics mono">
-          <span>Итерация: <strong id="live-iter">0</strong></span>
-          <span>Лучшая целевая: <strong id="live-best">—</strong></span>
-          <span>Температура отжига: <strong id="live-temp">—</strong></span>
-        </div>
-      </section>
+    <!-- Полоса прогресса SSE -->
+    <div id="status-strip" class="status-strip hidden">
+      <div style="display: flex; align-items: center; gap: 8px">
+        <span class="spinner-dot"></span>
+        <span class="mono">Идёт оптимизация расписания...</span>
+      </div>
+      <div class="mono" style="display: flex; gap: 18px">
+        <span>Итерация: <strong id="live-iter">0</strong></span>
+        <span>Лучшие издержки: <strong id="live-best">—</strong></span>
+        <span>Температура: <strong id="live-temp">—</strong></span>
+      </div>
+    </div>
 
-      <!-- Панель ключевых метрик (KPI) -->
-      <section class="kpi-grid">
-        <article class="kpi-card highlight">
-          <div class="kpi-label">Итоговые издержки</div>
-          <div class="kpi-value mono" id="kpi-total-cost">—</div>
-          <div class="kpi-foot">
-            <span id="kpi-improvement" class="pill pill-emerald"
-              >Нет активного расчёта</span
-            >
+    <!-- Основная рабочая область (меняется по нижним вкладкам рабочей книги) -->
+    <main class="workspace">
+      <!-- ЛИСТ 1: ГЛАВНАЯ И БЛОК-СХЕМА -->
+      <section id="sheet-home" class="sheet-panel active">
+        <section class="kpi-strip">
+          <div class="kpi-box accent">
+            <div class="kpi-lbl">Итоговые издержки</div>
+            <div class="kpi-val mono" id="kpi-total-cost">—</div>
+            <div class="kpi-sub">
+              <span id="kpi-improvement" class="tag tag-neutral"
+                >Нет активного расчёта</span
+              >
+            </div>
           </div>
-        </article>
-
-        <article class="kpi-card">
-          <div class="kpi-label">Выполнение в срок (OTIF)</div>
-          <div class="kpi-value mono" id="kpi-ontime">—</div>
-          <div class="kpi-foot">
-            <span id="kpi-late-jobs" class="muted mono">Опоздавших: —</span>
+          <div class="kpi-box">
+            <div class="kpi-lbl">В срок (OTIF)</div>
+            <div class="kpi-val mono" id="kpi-ontime">—</div>
+            <div class="kpi-sub mono" id="kpi-late-jobs">Опоздавших: —</div>
           </div>
-        </article>
-
-        <article class="kpi-card">
-          <div class="kpi-label">Переналадки и мойки</div>
-          <div class="kpi-value mono" id="kpi-setup">—</div>
-          <div class="kpi-foot">
-            <span id="kpi-setup-cost" class="muted mono">Затраты: —</span>
+          <div class="kpi-box">
+            <div class="kpi-lbl">Переналадки и мойки</div>
+            <div class="kpi-val mono" id="kpi-setup">—</div>
+            <div class="kpi-sub mono" id="kpi-setup-cost">Стоимость: —</div>
           </div>
-        </article>
-
-        <article class="kpi-card">
-          <div class="kpi-label">Горизонт и загрузка</div>
-          <div class="kpi-value mono" id="kpi-makespan">—</div>
-          <div class="kpi-foot">
-            <span id="kpi-util" class="muted mono">Загрузка линий: —</span>
+          <div class="kpi-box">
+            <div class="kpi-lbl">Горизонт и загрузка</div>
+            <div class="kpi-val mono" id="kpi-makespan">—</div>
+            <div class="kpi-sub mono" id="kpi-util">Загрузка линий: —</div>
           </div>
-        </article>
-
-        <article class="kpi-card">
-          <div class="kpi-label">Аудит ограничений</div>
-          <div class="kpi-value mono" id="kpi-audit">—</div>
-          <div class="kpi-foot">
-            <span id="kpi-audit-detail" class="muted mono"
-              >Независимый валидатор</span
-            >
+          <div class="kpi-box">
+            <div class="kpi-lbl">Zero-Trust Аудит</div>
+            <div class="kpi-val mono" id="kpi-audit">—</div>
+            <div class="kpi-sub mono" id="kpi-audit-detail">
+              Проверка ограничений
+            </div>
           </div>
-        </article>
-
-        <article class="kpi-card">
-          <div class="kpi-label">Телеметрия движка</div>
-          <div class="kpi-value mono" id="kpi-runtime">—</div>
-          <div class="kpi-foot">
-            <span id="kpi-iters" class="muted mono">Итераций: —</span>
+          <div class="kpi-box">
+            <div class="kpi-lbl">Телеметрия расчёта</div>
+            <div class="kpi-val mono" id="kpi-runtime">—</div>
+            <div class="kpi-sub mono" id="kpi-iters">Итераций: —</div>
           </div>
-        </article>
-      </section>
+        </section>
 
-      <!-- Вкладки -->
-      <nav class="tabs-bar">
-        <button class="tab-btn active" data-tab="tables">
-          1. Вводные и таблицы завода
-        </button>
-        <button class="tab-btn" data-tab="gantt">
-          2. Диаграмма Ганта и очереди
-        </button>
-        <button class="tab-btn" data-tab="convergence">
-          3. Сходимость и сравнение 7 методов
-        </button>
-        <button class="tab-btn" data-tab="neural">
-          4. Нейросеть NeuroSchedule
-        </button>
-      </nav>
-
-      <!-- ВКЛАДКА 1: ВВОДНЫЕ, МАСТЕР ЗАГРУЗКИ И ТАБЛИЦЫ -->
-      <section id="tab-tables" class="tab-panel active">
-        <div class="panel upload-dropzone" id="dropzone">
-          <div class="dropzone-inner">
-            <div class="dropzone-icon">⇪</div>
-            <div style="flex: 1; min-width: 260px">
-              <h3>
-                Загрузите ваши реальные таблицы (.xlsx, .csv, .tsv) или введите
-                данные с нуля
-              </h3>
-              <p class="panel-sub">
-                Поддерживаются даты/время (например
-                <code>01.12.2026 08:00</code>), переделы
-                (<code>предшественники</code>), переналадки, окна ТО и баланс
-                сырья. Никаких выдуманных цифр — если ставки не заданы,
-                минимизируется чистое время опозданий, моек и цикла.
+        <!-- Стартовый конструктор (когда модель ещё не выбрана или для быстрого старта) -->
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2>Конструктор производственной модели</h2>
+              <p class="card-sub">
+                Загрузите таблицы вашего бизнеса (заказы, линии, переделы,
+                переналадки, сырьё) — система построит блок-схему, провалидирует
+                данные и упакует оптимальный план без выдуманных цифр.
               </p>
             </div>
-            <div class="dropzone-actions">
-              <label class="btn btn-primary upload-trigger">
-                Выбрать .XLSX / .CSV (с маппингом)
+            <div style="display: flex; gap: 8px; flex-wrap: wrap">
+              <label class="btn btn-charcoal">
+                Загрузить Excel / CSV
                 <input
-                  id="dropzone-file-input"
+                  id="home-file-input"
                   type="file"
                   accept=".xlsx,.csv,.tsv,.json"
                   hidden
                 />
               </label>
-              <button id="btn-open-paste" class="btn btn-secondary">
-                Вставить из Excel (Ctrl+V)
+              <button id="btn-home-paste" class="btn btn-outline">
+                Вставить из Excel
               </button>
-              <button id="btn-new-empty" class="btn btn-secondary">
-                Создать проект с нуля
+              <button id="btn-home-sql" class="btn btn-outline">
+                Подключить SQL / БД
               </button>
-              <button id="btn-download-blank" class="btn btn-ghost">
-                Скачать пустой шаблон .XLSX
+              <button id="btn-new-empty" class="btn btn-outline">
+                Создать с нуля
+              </button>
+              <button id="btn-download-blank" class="btn btn-burgundy">
+                Шаблон .XLSX
               </button>
             </div>
           </div>
 
-          <div class="template-bar">
+          <div class="template-loader-row">
             <span class="muted"
-              >Опционально: загрузить эталонный кейс для проверки алгоритма
-              →</span
+              >Опционально — загрузить готовый эталонный кейс для
+              проверки:</span
             >
             <select id="template-select" class="ctrl-select small"></select>
-            <button id="btn-load-template" class="btn btn-ghost small">
-              Открыть эталон
+            <button id="btn-load-template" class="btn btn-outline small">
+              Загрузить эталон
             </button>
+            <a
+              href="/api/templates/hard_cable_plant.xlsx"
+              class="btn btn-outline small"
+              style="text-decoration: none"
+              >Скачать сложный кейс: Кабельный завод 4 передела (.xlsx)</a
+            >
           </div>
         </div>
 
-        <!-- Контейнер редактора активного проекта -->
+        <!-- Динамическая Блок-схема потоков данных и переделов -->
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h3>Блок-схема модели и технологических переделов</h3>
+              <p class="card-sub">
+                Автоматическая топология из ваших загруженных таблиц: Вводные
+                $\rightarrow$ Переделы $\rightarrow$ Оптимизатор $\rightarrow$
+                Версия плана
+              </p>
+            </div>
+          </div>
+          <div id="flowchart-canvas" class="flowchart-wrap">
+            <div class="empty-msg">
+              Загрузите или выберите модель, чтобы увидеть блок-схему потоков и
+              переделов.
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ЛИСТ 2: D01.01 ИМПОРТ/ЭКСПОРТ ДАННЫХ И ЛОГИ (как на скрине Optimacros) -->
+      <section id="sheet-d01" class="sheet-panel">
+        <div class="card">
+          <div class="d01-header">
+            <h2>D01.01 Импорт / экспорт данных и журнал скриптов</h2>
+            <span class="muted mono"
+              >OLAP + OLTP контур • аудит выполнения макросов</span
+            >
+          </div>
+
+          <div class="d01-grid">
+            <!-- Левая колонка: Скрипты -->
+            <div class="d01-col-left">
+              <div class="d01-col-title">Скрипты</div>
+              <label class="script-btn script-import">
+                Импорт из Excel / CSV (Мастер)
+                <input
+                  id="d01-file-input"
+                  type="file"
+                  accept=".xlsx,.csv,.tsv,.json"
+                  hidden
+                />
+              </label>
+              <button id="d01-btn-paste" class="script-btn script-import">
+                Импорт из буфера Excel (Ctrl+V)
+              </button>
+              <button id="d01-btn-sql" class="script-btn script-import">
+                Импорт из PostgreSQL / SQLite
+              </button>
+              <button id="d01-btn-http" class="script-btn script-import">
+                Импорт из REST API (JSON)
+              </button>
+              <button id="d01-btn-opt" class="script-btn script-import">
+                Запуск оптимизатора Neuro-ALNS
+              </button>
+              <button id="d01-btn-bench" class="script-btn script-import">
+                Сравнить все 7 алгоритмов
+              </button>
+              <button id="d01-btn-nn" class="script-btn script-import">
+                Дообучить нейросеть MLP
+              </button>
+
+              <div class="d01-sep"></div>
+
+              <button id="d01-exp-plan" class="script-btn script-export">
+                Экспорт плана и KPI в .XLSX
+              </button>
+              <button id="d01-exp-inputs" class="script-btn script-export">
+                Экспорт всех справочников (.XLSX)
+              </button>
+              <button id="d01-exp-blank" class="script-btn script-export">
+                Скачать пустой шаблон (.XLSX)
+              </button>
+            </div>
+
+            <!-- Центральная колонка: Логирование работы скриптов -->
+            <div class="d01-col-center">
+              <div
+                class="d01-col-title"
+                style="
+                  display: flex;
+                  justify-content: space-between;
+                  align-items: center;
+                "
+              >
+                <span>⋮ Логирование работы скриптов</span>
+                <button id="btn-refresh-logs" class="btn btn-outline small">
+                  Обновить журнал
+                </button>
+              </div>
+              <div class="table-wrap" style="max-height: 540px">
+                <table class="grid-table">
+                  <thead>
+                    <tr>
+                      <th>Сценарий / Скрипт</th>
+                      <th>Дата / время</th>
+                      <th>Пользователь</th>
+                      <th>Статус</th>
+                      <th>Время, сек</th>
+                      <th>Строк</th>
+                      <th>Кол-во ошибок</th>
+                    </tr>
+                  </thead>
+                  <tbody id="script-logs-tbody"></tbody>
+                </table>
+              </div>
+            </div>
+
+            <!-- Правая колонка: Данные и Ошибки импорта -->
+            <div class="d01-col-right">
+              <div class="d01-col-title">Данные</div>
+              <button class="data-jump-btn" data-dimjump="jobs">
+                Заказы и переделы
+              </button>
+              <button class="data-jump-btn" data-dimjump="machines">
+                Линии и окна ТО
+              </button>
+              <button class="data-jump-btn" data-dimjump="setups">
+                Матрица переналадок
+              </button>
+              <button class="data-jump-btn" data-dimjump="materials">
+                Сырьё и поставки (BOM)
+              </button>
+
+              <div class="d01-col-title" style="margin-top: 16px">
+                Ошибки импорта
+              </div>
+              <div id="import-errors-box" class="errors-box">
+                <div class="muted" style="padding: 12px">
+                  Нажмите на строку в журнале слева, чтобы увидеть детали ошибок
+                  по строкам.
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ЛИСТ 3: ИЗМЕРЕНИЯ (СПРАВОЧНИКИ И КОНСТРУКТОР ВВОДНЫХ) -->
+      <section id="sheet-dimensions" class="sheet-panel">
+        <div id="no-project-placeholder" class="card empty-msg">
+          Модель не выбрана. Перейдите на вкладку
+          <strong>Главная и Блок-схема</strong> или
+          <strong>D01.01 Импорт/экспорт</strong>, чтобы загрузить таблицы или
+          создать модель с нуля.
+        </div>
+
         <div
           id="project-editor-area"
           class="hidden"
-          style="display: flex; flex-direction: column; gap: 16px"
+          style="display: flex; flex-direction: column; gap: 14px"
         >
-          <div class="panel">
-            <div class="panel-head">
+          <div class="card">
+            <div class="card-head">
               <div>
-                <h3>Параметры проекта и экономические веса</h3>
-                <p class="panel-sub">
-                  Задайте календарный старт и веса целевой функции (оставьте 0,
-                  если оптимизируете только время)
+                <h3>Параметры модели и экономические веса целевой функции</h3>
+                <p class="card-sub">
+                  Все изменения сохраняются в базу и сразу используются при
+                  расчёте
                 </p>
               </div>
-              <div style="display: flex; gap: 8px; flex-wrap: wrap">
-                <button id="btn-download-template" class="btn btn-ghost small">
-                  Выгрузить вводные в .XLSX
+              <div style="display: flex; gap: 8px">
+                <button
+                  id="btn-download-template"
+                  class="btn btn-outline small"
+                >
+                  Выгрузить в .XLSX
                 </button>
                 <button id="btn-save-dataset" class="btn btn-primary small">
-                  Сохранить вводные и упаковать
+                  Сохранить и переупаковать
                 </button>
               </div>
             </div>
+
             <div class="weights-grid">
-              <div class="control-group">
-                <label for="ds-name-input">Название проекта</label>
+              <div class="ctrl-grp">
+                <label for="ds-name-input">Название модели</label>
                 <input
                   id="ds-name-input"
                   class="ctrl-input small"
                   type="text"
                 />
               </div>
-              <div class="control-group">
-                <label for="ds-start-iso"
-                  >Старт горизонта (ISO / пусто = мин)</label
-                >
+              <div class="ctrl-grp">
+                <label for="ds-start-iso">Календарный старт (ISO)</label>
                 <input
                   id="ds-start-iso"
                   class="ctrl-input small mono"
@@ -311,10 +500,8 @@
                   placeholder="2026-12-01T08:00:00"
                 />
               </div>
-              <div class="control-group">
-                <label for="w-makespan"
-                  >Штраф за час горизонта (makespan)</label
-                >
+              <div class="ctrl-grp">
+                <label for="w-makespan">Штраф за час горизонта</label>
                 <input
                   id="w-makespan"
                   class="ctrl-input small mono"
@@ -322,8 +509,8 @@
                   step="10"
                 />
               </div>
-              <div class="control-group">
-                <label for="w-tardiness">Множитель опозданий</label>
+              <div class="ctrl-grp">
+                <label for="w-tardiness">Коэфф. срыва срока</label>
                 <input
                   id="w-tardiness"
                   class="ctrl-input small mono"
@@ -331,8 +518,8 @@
                   step="0.1"
                 />
               </div>
-              <div class="control-group">
-                <label for="w-setup">Множитель переналадок</label>
+              <div class="ctrl-grp">
+                <label for="w-setup">Коэфф. переналадок</label>
                 <input
                   id="w-setup"
                   class="ctrl-input small mono"
@@ -340,7 +527,7 @@
                   step="0.1"
                 />
               </div>
-              <div class="control-group">
+              <div class="ctrl-grp">
                 <label for="w-stockout">Штраф дефицита сырья</label>
                 <input
                   id="w-stockout"
@@ -354,166 +541,253 @@
             </div>
           </div>
 
-          <div class="panel">
-            <div class="panel-head">
-              <div class="subtabs">
-                <button class="subtab-btn active" data-subtab="jobs">
-                  Заказы / Операции
+          <div class="card">
+            <div class="card-head">
+              <div class="seg-tabs">
+                <button class="seg-btn active" data-subtab="jobs">
+                  DIM_SKU: Заказы и переделы
                 </button>
-                <button class="subtab-btn" data-subtab="machines">
-                  Линии / Станки
+                <button class="seg-btn" data-subtab="machines">
+                  DIM_LINES: Линии и ТО
                 </button>
-                <button class="subtab-btn" data-subtab="setups">
+                <button class="seg-btn" data-subtab="setups">
                   Матрица переналадок
                 </button>
-                <button class="subtab-btn" data-subtab="materials">
-                  Сырьё и поставки (BOM)
+                <button class="seg-btn" data-subtab="materials">
+                  DIM_MATERIALS: Сырьё (BOM)
                 </button>
               </div>
-              <button id="btn-add-row" class="btn btn-ghost small">
+              <button id="btn-add-row" class="btn btn-outline small">
                 + Добавить строку
               </button>
             </div>
-            <div id="editor-table-wrap" class="table-scroll tall"></div>
+            <div
+              id="editor-table-wrap"
+              class="table-wrap"
+              style="max-height: 480px"
+            ></div>
           </div>
-        </div>
-
-        <div id="no-project-placeholder" class="panel empty-state">
-          Рабочее пространство пустое — загрузите свой
-          <strong>Excel / CSV</strong>, вставьте таблицу из буфера обмена или
-          нажмите <strong>Создать проект с нуля</strong>.
         </div>
       </section>
 
-      <!-- ВКЛАДКА 2: ГАНТ -->
-      <section id="tab-gantt" class="tab-panel">
-        <div class="panel">
-          <div class="panel-head">
-            <div>
-              <h2>Интерактивный производственный график (Гант)</h2>
-              <p class="panel-sub">
-                Янтарная штриховка = переналадка/мойка • Красная рамка = срыв
-                срока • Серая штриховка = плановое ТО
-              </p>
+      <!-- ЛИСТ 4: МУЛЬТИКУБ (ПЛАН, БАЛАНС СЫРЬЯ, СРАВНЕНИЕ ВЕРСИЙ Δ) -->
+      <section id="sheet-multicube" class="sheet-panel">
+        <div class="card">
+          <div class="card-head">
+            <div class="seg-tabs">
+              <button class="mc-btn active" data-mc="plan">
+                Срез: Производственный план и Первопричины
+              </button>
+              <button class="mc-btn" data-mc="materials">
+                Срез: Хронология баланса сырья (BOM)
+              </button>
+              <button class="mc-btn" data-mc="delta">
+                Срез: Сравнение версий (Δ)
+              </button>
             </div>
-            <div class="gantt-toolbar">
-              <select id="gantt-family-filter" class="ctrl-select small">
-                <option value="ALL">Все семейства</option>
-              </select>
-              <div class="zoom-wrap">
-                <span class="muted mono">Масштаб</span>
-                <input
-                  id="gantt-zoom"
-                  type="range"
-                  min="1"
-                  max="3.5"
-                  step="0.25"
-                  value="1.25"
-                />
-              </div>
-            </div>
-          </div>
-          <div id="gantt-legend" class="gantt-legend"></div>
-          <div id="gantt-viewport" class="gantt-viewport">
-            <div class="empty-state">
-              Загрузите вводные и нажмите <strong>Упаковать план</strong> для
-              построения графика.
-            </div>
-          </div>
-        </div>
-
-        <div class="two-col">
-          <div class="panel">
-            <div class="panel-head">
-              <h3>Загрузка и показатели по линиям</h3>
-            </div>
-            <div id="machine-cards" class="machine-cards"></div>
+            <input
+              id="ops-search"
+              class="ctrl-input small"
+              type="text"
+              placeholder="Фильтр по заказу, линии, причине..."
+              style="width: 240px"
+            />
           </div>
 
-          <div class="panel">
-            <div class="panel-head">
-              <h3>Упакованная очередь операций</h3>
-              <input
-                id="ops-search"
-                class="ctrl-input small"
-                type="text"
-                placeholder="Поиск по заказу, SKU, линии..."
-              />
-            </div>
-            <div class="table-scroll tall">
-              <table class="data-table">
+          <div id="mc-plan" class="mc-panel active">
+            <div class="table-wrap" style="max-height: 520px">
+              <table class="grid-table">
                 <thead>
                   <tr>
                     <th>Линия</th>
-                    <th>Заказ</th>
-                    <th>Продукт</th>
+                    <th>№</th>
+                    <th>Код заказа</th>
+                    <th>Продукт / SKU</th>
                     <th>Семейство</th>
-                    <th>Мойка</th>
+                    <th>Переналадка</th>
                     <th>Старт → Финиш</th>
                     <th>Срок</th>
-                    <th>Опозд.</th>
-                    <th>Риск</th>
+                    <th>Опоздание</th>
+                    <th>Первопричина задержки (Root-Cause)</th>
+                    <th>Риск ИИ</th>
                   </tr>
                 </thead>
                 <tbody id="ops-tbody"></tbody>
               </table>
             </div>
           </div>
+
+          <div id="mc-materials" class="mc-panel">
+            <div class="table-wrap" style="max-height: 520px">
+              <table class="grid-table">
+                <thead>
+                  <tr>
+                    <th>Время</th>
+                    <th>Сырьё (ID)</th>
+                    <th>Наименование</th>
+                    <th>Событие</th>
+                    <th>Источник</th>
+                    <th>Движение (Δ)</th>
+                    <th>Остаток после</th>
+                    <th>Дефицит</th>
+                  </tr>
+                </thead>
+                <tbody id="mat-ledger-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div id="mc-delta" class="mc-panel">
+            <div
+              style="
+                display: flex;
+                flex-wrap: wrap;
+                gap: 12px;
+                align-items: flex-end;
+                margin-bottom: 12px;
+              "
+            >
+              <div class="ctrl-grp">
+                <label for="ver-a-select">Версия А (целевая)</label>
+                <select id="ver-a-select" class="ctrl-select small"></select>
+              </div>
+              <div class="ctrl-grp">
+                <label for="ver-b-select"
+                  >Версия Б (базовая для сравнения)</label
+                >
+                <select id="ver-b-select" class="ctrl-select small"></select>
+              </div>
+              <button id="btn-compare-versions" class="btn btn-primary small">
+                Рассчитать Δ между версиями
+              </button>
+            </div>
+
+            <div class="two-col">
+              <div class="table-wrap" style="max-height: 430px">
+                <table class="grid-table">
+                  <thead>
+                    <tr>
+                      <th>Показатель</th>
+                      <th>Версия А</th>
+                      <th>Версия Б</th>
+                      <th>Разница (Δ)</th>
+                      <th>Δ %</th>
+                    </tr>
+                  </thead>
+                  <tbody id="delta-kpi-tbody"></tbody>
+                </table>
+              </div>
+              <div class="table-wrap" style="max-height: 430px">
+                <table class="grid-table">
+                  <thead>
+                    <tr>
+                      <th>Заказ</th>
+                      <th>Линия А / Б</th>
+                      <th>Финиш А / Б</th>
+                      <th>Δ времени</th>
+                      <th>Δ опоздания</th>
+                    </tr>
+                  </thead>
+                  <tbody id="delta-jobs-tbody"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
         </div>
       </section>
 
-      <!-- ВКЛАДКА 3: СХОДИМОСТЬ И БЕНЧМАРК -->
-      <section id="tab-convergence" class="tab-panel">
-        <div class="two-col">
-          <div class="panel">
-            <div class="panel-head">
-              <div>
-                <h3>Сходимость целевой функции в реальном времени</h3>
-                <p class="panel-sub">
-                  Глобальный минимум (зелёная) против траектории отжига
-                  (голубая)
-                </p>
-              </div>
+      <!-- ЛИСТ 5: ВИЗУАЛИЗАЦИЯ (ГАНТ И УТИЛИЗАЦИЯ ЛИНИЙ) -->
+      <section id="sheet-gantt" class="sheet-panel">
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h3>График Ганта по производственным линиям</h3>
+              <p class="card-sub">
+                Янтарные штрихи = переналадки/мойки • Серые блоки = ТО • Красная
+                рамка = срыв срока • Наведите на блок для полной диагностики
+              </p>
             </div>
-            <canvas id="convergence-canvas" width="680" height="300"></canvas>
+            <div style="display: flex; gap: 10px; align-items: center">
+              <select id="gantt-family-filter" class="ctrl-select small">
+                <option value="ALL">Все семейства</option>
+              </select>
+              <span class="muted mono">Масштаб</span>
+              <input
+                id="gantt-zoom"
+                type="range"
+                min="1"
+                max="3.5"
+                step="0.25"
+                value="1.25"
+              />
+            </div>
           </div>
-
-          <div class="panel">
-            <div class="panel-head">
-              <div>
-                <h3>Адаптивные веса операторов ALNS</h3>
-                <p class="panel-sub">
-                  Обучение рулетки выбора (Ropke-Pisinger) и вклад каждого
-                  оператора в рекорды
-                </p>
-              </div>
+          <div id="gantt-legend" class="gantt-legend"></div>
+          <div id="gantt-viewport" class="gantt-viewport">
+            <div class="empty-msg">
+              Запустите оптимизацию для построения диаграммы Ганта.
             </div>
-            <div id="operator-bars" class="operator-bars"></div>
           </div>
         </div>
 
-        <div class="panel">
-          <div class="panel-head">
+        <div class="card">
+          <div class="card-head">
+            <h3>Загрузка и экономика по линиям</h3>
+          </div>
+          <div id="machine-cards" class="machine-grid"></div>
+        </div>
+      </section>
+
+      <!-- ЛИСТ 6: ОПТИМИЗАЦИЯ И НЕЙРОСЕТЬ -->
+      <section id="sheet-ai" class="sheet-panel">
+        <div class="two-col">
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h3>Сходимость целевой функции (ALNS + SA)</h3>
+                <p class="card-sub">
+                  Глобальный рекорд (зелёный) и кривая имитации отжига (синий)
+                </p>
+              </div>
+            </div>
+            <canvas id="convergence-canvas" width="660" height="270"></canvas>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h3>Адаптивные веса операторов ALNS</h3>
+                <p class="card-sub">
+                  Статистика выбора операторов разрушения и сборки
+                </p>
+              </div>
+            </div>
+            <div id="operator-bars" class="bars-list"></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
             <div>
               <h3>Бенчмарк 7 алгоритмов планирования</h3>
-              <p class="panel-sub">
-                Сравнение правил EDD / SPT / WSPT / ATCS / Min-Setup, чистого
-                ALNS и гибрида Neuro-ALNS на ваших данных
+              <p class="card-sub">
+                Сравнение EDD, SPT, WSPT, ATCS, Min-Setup, ALNS и Neuro-ALNS на
+                текущих вводных
               </p>
             </div>
-            <button id="btn-run-benchmark" class="btn btn-secondary">
+            <button id="btn-run-benchmark" class="btn btn-primary small">
               Прогнать все 7 методов
             </button>
           </div>
-          <div class="table-scroll">
-            <table class="data-table">
+          <div class="table-wrap">
+            <table class="grid-table">
               <thead>
                 <tr>
                   <th>Метод</th>
                   <th>Итого издержки</th>
-                  <th>Штраф опозданий</th>
+                  <th>Опоздания</th>
                   <th>Переналадки</th>
-                  <th>Горизонт (Makespan)</th>
+                  <th>Makespan</th>
                   <th>Опоздавших</th>
                   <th>В срок %</th>
                   <th>Время</th>
@@ -523,240 +797,341 @@
             </table>
           </div>
         </div>
-      </section>
 
-      <!-- ВКЛАДКА 4: НЕЙРОСЕТЬ -->
-      <section id="tab-neural" class="tab-panel">
         <div class="two-col">
-          <div class="panel">
-            <div class="panel-head">
+          <div class="card">
+            <div class="card-head">
               <div>
                 <h3>Нейросеть NeuroSchedule MLP</h3>
-                <p class="panel-sub" id="neural-arch-label">
+                <p class="card-sub" id="neural-arch-label">
                   Residual MLP (14 → 48 → 48 → 2) • GELU • AdamW
                 </p>
               </div>
-              <button id="btn-train-neural" class="btn btn-primary">
-                Дообучить на моих данных
+              <button id="btn-train-neural" class="btn btn-charcoal small">
+                Дообучить нейросеть
               </button>
             </div>
-            <div class="neural-stats-grid">
-              <div class="mini-stat">
-                <span>Эпох обучения</span>
-                <strong id="nn-epochs" class="mono">—</strong>
+            <div class="mini-kpis">
+              <div class="mini-kpi">
+                <span>Эпох</span><strong id="nn-epochs" class="mono">—</strong>
               </div>
-              <div class="mini-stat">
-                <span>Примеров в памяти</span>
-                <strong id="nn-samples" class="mono">—</strong>
+              <div class="mini-kpi">
+                <span>Примеров</span
+                ><strong id="nn-samples" class="mono">—</strong>
               </div>
-              <div class="mini-stat">
-                <span>Ошибка на валидации</span>
-                <strong id="nn-valloss" class="mono">—</strong>
+              <div class="mini-kpi">
+                <span>Val Loss</span
+                ><strong id="nn-valloss" class="mono">—</strong>
               </div>
-              <div class="mini-stat">
-                <span>Прирост vs EDD</span>
-                <strong id="nn-uplift" class="mono text-emerald">—</strong>
+              <div class="mini-kpi">
+                <span>Прирост vs EDD</span
+                ><strong id="nn-uplift" class="mono text-ok">—</strong>
               </div>
             </div>
-            <canvas id="neural-loss-canvas" width="640" height="240"></canvas>
+            <canvas id="neural-loss-canvas" width="620" height="210"></canvas>
           </div>
 
-          <div class="panel">
-            <div class="panel-head">
+          <div class="card">
+            <div class="card-head">
               <div>
-                <h3>Важность 14 структурных признаков</h3>
-                <p class="panel-sub">
-                  Реальные веса первого слоя нейросети по факторам расписания
+                <h3>Важность 14 признаков и Радар рисков</h3>
+                <p class="card-sub">
+                  Вклад признаков и заказы с максимальным риском задержки
                 </p>
               </div>
             </div>
-            <div id="feature-importance-bars" class="operator-bars"></div>
-          </div>
-        </div>
-
-        <div class="panel">
-          <div class="panel-head">
-            <div>
-              <h3>Радар рисков срыва сроков</h3>
-              <p class="panel-sub">
-                Заказы вашего проекта с наибольшим предсказанным риском задержки
-              </p>
+            <div
+              id="feature-importance-bars"
+              class="bars-list"
+              style="margin-bottom: 12px"
+            ></div>
+            <div class="table-wrap" style="max-height: 210px">
+              <table class="grid-table">
+                <thead>
+                  <tr>
+                    <th>Заказ</th>
+                    <th>Нейро-приоритет</th>
+                    <th>Риск срыва</th>
+                    <th>Статус</th>
+                  </tr>
+                </thead>
+                <tbody id="neural-radar-tbody"></tbody>
+              </table>
             </div>
-          </div>
-          <div class="table-scroll">
-            <table class="data-table">
-              <thead>
-                <tr>
-                  <th>Код заказа</th>
-                  <th>Нейро-приоритет</th>
-                  <th>Прогноз риска срыва</th>
-                  <th>Оценка</th>
-                </tr>
-              </thead>
-              <tbody id="neural-radar-tbody"></tbody>
-            </table>
           </div>
         </div>
       </section>
     </main>
 
-    <!-- Мастер маппинга колонок при загрузке Excel / CSV -->
+    <!-- Нижняя панель листов рабочей книги (как в Optimacros / Excel) -->
+    <footer class="workbook-tabs">
+      <button class="wb-tab active" data-sheet="home">
+        Главная и Блок-схема
+      </button>
+      <button class="wb-tab" data-sheet="d01">
+        D01.01 Импорт/экспорт и логи
+      </button>
+      <button class="wb-tab" data-sheet="dimensions">
+        Измерения (Справочники)
+      </button>
+      <button class="wb-tab" data-sheet="multicube">
+        Мультикуб: План и Сравнение (Δ)
+      </button>
+      <button class="wb-tab" data-sheet="gantt">График Ганта и Причины</button>
+      <button class="wb-tab" data-sheet="ai">Оптимизация и Нейросеть</button>
+    </footer>
+
+    <!-- Модалка маппинга Excel/CSV -->
     <div id="mapper-modal" class="modal-backdrop hidden">
       <div class="modal-card wide">
-        <div class="panel-head">
+        <div class="card-head">
           <div>
             <h3>
               Мастер импорта таблиц (<span id="map-filename" class="mono"></span
               >)
             </h3>
-            <p class="panel-sub">
-              Укажите, какие листы и колонки соответствуют полям расписания.
-              Неуказанные денежные ставки останутся 0.
+            <p class="card-sub">
+              Проверьте соответствие листов и колонок. Неуказанные денежные
+              ставки останутся 0.
             </p>
           </div>
-          <button id="btn-close-mapper" class="btn btn-ghost small">
-            Отмена
+          <button id="btn-close-mapper" class="btn btn-outline small">
+            Закрыть
           </button>
         </div>
-
-        <div class="mapper-top-grid">
-          <div class="control-group">
-            <label for="map-ds-name">Название проекта</label>
-            <input id="map-ds-name" class="ctrl-input small" type="text" />
+        <div class="mapper-grid-3">
+          <div class="ctrl-grp">
+            <label>Название модели</label
+            ><input id="map-ds-name" class="ctrl-input small" type="text" />
           </div>
-          <div class="control-group">
-            <label for="map-jobs-sheet">Лист заказов (обязательно)</label>
-            <select id="map-jobs-sheet" class="ctrl-select small"></select>
+          <div class="ctrl-grp">
+            <label>Лист заказов</label
+            ><select id="map-jobs-sheet" class="ctrl-select small"></select>
           </div>
-          <div class="control-group">
-            <label for="map-mach-sheet">Лист линий / станков</label>
-            <select id="map-mach-sheet" class="ctrl-select small"></select>
+          <div class="ctrl-grp">
+            <label>Лист линий</label
+            ><select id="map-mach-sheet" class="ctrl-select small"></select>
           </div>
-          <div class="control-group">
-            <label for="map-setup-sheet">Лист переналадок</label>
-            <select id="map-setup-sheet" class="ctrl-select small"></select>
+          <div class="ctrl-grp">
+            <label>Лист переналадок</label
+            ><select id="map-setup-sheet" class="ctrl-select small"></select>
           </div>
-          <div class="control-group">
-            <label for="map-mat-sheet">Лист сырья (BOM)</label>
-            <select id="map-mat-sheet" class="ctrl-select small"></select>
+          <div class="ctrl-grp">
+            <label>Лист сырья (BOM)</label
+            ><select id="map-mat-sheet" class="ctrl-select small"></select>
           </div>
-          <div class="control-group">
-            <label for="map-start-iso">Старт графика (если есть даты)</label>
-            <input
+          <div class="ctrl-grp">
+            <label>Старт графика (ISO)</label
+            ><input
               id="map-start-iso"
               class="ctrl-input small mono"
               type="text"
-              placeholder="Авто по самой ранней дате"
+              placeholder="Авто по датам"
             />
           </div>
-        </div>
-
-        <div class="mapper-top-grid" style="margin-top: 8px">
-          <div class="control-group">
-            <label for="map-fallback-machines"
-              >Линии (если нет листа станков, через запятую)</label
-            >
-            <input
+          <div class="ctrl-grp">
+            <label>Линии по умолч. (через ,)</label
+            ><input
               id="map-fallback-machines"
               class="ctrl-input small mono"
               type="text"
-              placeholder="Авто из таблицы или ЛИНИЯ-1, ЛИНИЯ-2"
+              placeholder="ЛИНИЯ-1, ЛИНИЯ-2"
             />
           </div>
-          <div class="control-group">
-            <label for="map-def-setup-min"
-              >Переналадка по умолчанию (мин)</label
-            >
-            <input
+          <div class="ctrl-grp">
+            <label>Переналадка по умолч. (мин)</label
+            ><input
               id="map-def-setup-min"
               class="ctrl-input small mono"
               type="number"
               value="0"
-              min="0"
             />
           </div>
-          <div class="control-group">
-            <label for="map-def-makespan">Штраф за час горизонта</label>
-            <input
+          <div class="ctrl-grp">
+            <label>Штраф часа горизонта</label
+            ><input
               id="map-def-makespan"
               class="ctrl-input small mono"
               type="number"
               value="0"
-              min="0"
             />
           </div>
         </div>
-
-        <h4 style="margin: 14px 0 8px; font-size: 13px">
-          Маппинг колонок листа заказов
-        </h4>
+        <div class="sub-hdr">Сопоставление колонок листа заказов</div>
         <div id="map-columns-grid" class="mapper-cols-grid"></div>
-
-        <h4 style="margin: 14px 0 8px; font-size: 13px">
-          Предпросмотр данных (первые строки)
-        </h4>
+        <div class="sub-hdr">Предпросмотр строк</div>
         <div
           id="map-preview-wrap"
-          class="table-scroll"
-          style="max-height: 170px"
+          class="table-wrap"
+          style="max-height: 160px"
         ></div>
-
-        <div
-          style="
-            display: flex;
-            justify-content: flex-end;
-            gap: 10px;
-            margin-top: 14px;
-          "
-        >
+        <div style="display: flex; justify-content: flex-end; margin-top: 12px">
           <button id="btn-commit-map" class="btn btn-primary">
-            Импортировать в OptiForge и упаковать
+            Импортировать и записать в журнал
           </button>
         </div>
       </div>
     </div>
 
-    <!-- Модалка вставки таблицы из Excel -->
+    <!-- Модалка вставки из Excel -->
     <div id="paste-modal" class="modal-backdrop hidden">
       <div class="modal-card">
-        <div class="panel-head">
+        <div class="card-head">
           <div>
-            <h3>Вставить таблицу прямо из Excel / Google Таблиц</h3>
-            <p class="panel-sub">
-              Скопируйте строки с шапкой в Excel (<code>Ctrl+C</code>) и
-              вставьте ниже (<code>Ctrl+V</code>). Понимает даты, длительность в
-              минутах и переделы (<code>предшественники</code>).
+            <h3>Вставить таблицу из Excel / Google Таблиц</h3>
+            <p class="card-sub">
+              Скопируйте строки с шапкой (<code>Ctrl+C</code>) и вставьте ниже
+              (<code>Ctrl+V</code>).
             </p>
           </div>
-          <button id="btn-close-paste" class="btn btn-ghost small">
+          <button id="btn-close-paste" class="btn btn-outline small">
             Закрыть
           </button>
         </div>
-        <div class="control-group" style="margin-bottom: 10px">
-          <label for="paste-name">Название проекта</label>
-          <input
+        <div class="ctrl-grp" style="margin-bottom: 8px">
+          <label>Название модели</label
+          ><input
             id="paste-name"
-            class="ctrl-input"
+            class="ctrl-input small"
             type="text"
-            placeholder="Например: Цех №1 — План смены"
+            placeholder="Производственный план"
           />
         </div>
         <textarea
           id="paste-textarea"
           class="paste-area mono"
-          rows="10"
+          rows="9"
           placeholder="код	товар	семейство	длительность	дедлайн	линии	предшественники"
         ></textarea>
+        <div style="display: flex; justify-content: flex-end; margin-top: 10px">
+          <button id="btn-paste-submit" class="btn btn-primary">
+            Импортировать таблицу
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Модалка SQL (PostgreSQL / SQLite OLTP) -->
+    <div id="sql-modal" class="modal-backdrop hidden">
+      <div class="modal-card wide">
+        <div class="card-head">
+          <div>
+            <h3>OLTP Коннектор: PostgreSQL / SQLite (Read-Only)</h3>
+            <p class="card-sub">
+              Выполнение безопасного SELECT-запроса к вашей витрине заказов с
+              логированием в D01.01.
+            </p>
+          </div>
+          <button id="btn-close-sql" class="btn btn-outline small">
+            Закрыть
+          </button>
+        </div>
+        <div class="mapper-grid-3">
+          <div class="ctrl-grp">
+            <label>СУБД</label>
+            <select id="sql-engine" class="ctrl-select small">
+              <option value="postgresql">PostgreSQL (DSN)</option>
+              <option value="sqlite">SQLite (Путь к .db)</option>
+            </select>
+          </div>
+          <div class="ctrl-grp">
+            <label>Строка подключения (DSN / Path)</label
+            ><input
+              id="sql-dsn"
+              class="ctrl-input small mono"
+              type="text"
+              placeholder="postgresql://user:pass@host:5432/erp"
+            />
+          </div>
+          <div class="ctrl-grp">
+            <label>Название модели</label
+            ><input
+              id="sql-name"
+              class="ctrl-input small"
+              type="text"
+              value="Выгрузка из SQL OLTP"
+            />
+          </div>
+        </div>
+        <div class="ctrl-grp" style="margin-top: 8px">
+          <label>SQL-запрос (только SELECT / WITH)</label>
+          <textarea id="sql-query" class="paste-area mono" rows="4">
+SELECT id, sku, family, base_duration_min, due_min, priority_weight, allowed_machines FROM orders LIMIT 500</textarea>
+        </div>
+        <div
+          id="sql-preview-wrap"
+          class="table-wrap"
+          style="max-height: 150px; margin-top: 8px"
+        ></div>
         <div
           style="
             display: flex;
             justify-content: flex-end;
-            gap: 10px;
-            margin-top: 12px;
+            gap: 8px;
+            margin-top: 10px;
           "
         >
-          <button id="btn-paste-submit" class="btn btn-primary">
-            Импортировать и упаковать
+          <button id="btn-sql-preview" class="btn btn-outline">
+            Предпросмотр SELECT
+          </button>
+          <button id="btn-sql-import" class="btn btn-primary">
+            Загрузить в модель
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Модалка REST HTTP JSON -->
+    <div id="http-modal" class="modal-backdrop hidden">
+      <div class="modal-card">
+        <div class="card-head">
+          <div>
+            <h3>Веб-коннектор: REST API (JSON)</h3>
+            <p class="card-sub">
+              Укажите публичный HTTPS URL, возвращающий массив JSON-объектов или
+              <code>{ "data": [...] }</code>.
+            </p>
+          </div>
+          <button id="btn-close-http" class="btn btn-outline small">
+            Закрыть
+          </button>
+        </div>
+        <div class="ctrl-grp" style="margin-bottom: 8px">
+          <label>URL источника</label
+          ><input
+            id="http-url"
+            class="ctrl-input small mono"
+            type="url"
+            placeholder="https://api.example.com/orders.json"
+          />
+        </div>
+        <div class="ctrl-grp" style="margin-bottom: 8px">
+          <label>Название модели</label
+          ><input
+            id="http-name"
+            class="ctrl-input small"
+            type="text"
+            value="Импорт из REST API"
+          />
+        </div>
+        <div
+          id="http-preview-wrap"
+          class="table-wrap"
+          style="max-height: 140px"
+        ></div>
+        <div
+          style="
+            display: flex;
+            justify-content: flex-end;
+            gap: 8px;
+            margin-top: 10px;
+          "
+        >
+          <button id="btn-http-preview" class="btn btn-outline">
+            Проверить JSON
+          </button>
+          <button id="btn-http-import" class="btn btn-primary">
+            Импортировать
           </button>
         </div>
       </div>

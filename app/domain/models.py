@@ -154,6 +154,11 @@ class ScheduledOperation(BaseModel):
     material_id: str | None = None
     material_qty: float = 0.0
     neural_risk: float = 0.0
+    wait_predecessor_min: float = 0.0
+    wait_release_min: float = 0.0
+    wait_line_queue_min: float = 0.0
+    wait_maintenance_min: float = 0.0
+    bottleneck_reason: str = "В графике"
 
 
 class MachineScheduleSummary(BaseModel):

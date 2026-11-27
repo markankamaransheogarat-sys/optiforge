@@ -486,6 +486,12 @@ def build_detailed_schedule(
     horizon = max(sol_eval.makespan_min, 1.0)
     total_busy_across_machines = 0.0
 
+    # Lookup map for job end times across all machines (used for precedence wait breakdown)
+    job_end_lookup: dict[int, float] = {}
+    for me in sol_eval.machine_evals:
+        for j_idx, _, end_m, _ in me.job_timings:
+            job_end_lookup[j_idx] = end_m
+
     for m_idx, seq in enumerate(sequences):
         me = sol_eval.machine_evals[m_idx]
         cur_t = problem.mach_avail_from[m_idx]
@@ -512,7 +518,31 @@ def build_detailed_schedule(
                     cur_t, s_min, proc_dur, job.release_min, maint_s, maint_e
                 )
                 end_t = proc_start + proc_dur
+
+            pred_end = max(
+                (job_end_lookup.get(p_idx, 0.0) for p_idx in problem.job_predecessors[j_idx]),
+                default=0.0,
+            )
+            wait_line = max(0.0, cur_t - problem.mach_avail_from[m_idx])
+            wait_pred = max(0.0, pred_end - cur_t - s_min)
+            wait_rel = max(0.0, job.release_min - max(cur_t + s_min, pred_end))
+            unblocked_start = max(cur_t + s_min, pred_end, job.release_min)
+            wait_maint = max(0.0, proc_start - unblocked_start)
+
             tard_min = max(0.0, end_t - job.due_min)
+            if tard_min <= 0.01:
+                reason = "В срок"
+            else:
+                factors = [
+                    (wait_pred, f"Ожидание передела ({round(wait_pred)}м)"),
+                    (wait_maint, f"Плановое ТО ({round(wait_maint)}м)"),
+                    (s_min, f"Переналадка ({round(s_min)}м)"),
+                    (wait_line, f"Очередь линии ({round(wait_line)}м)"),
+                    (wait_rel, f"Доступность сырья/заказа ({round(wait_rel)}м)"),
+                ]
+                top_val, top_label = max(factors, key=lambda x: x[0])
+                reason = top_label if top_val > 0.5 else "Жёсткий дедлайн"
+
             tard_cost = round((tard_min / 60.0) * job.priority_weight * w.tardiness_multiplier, 2)
             r_cost = round((proc_dur / 60.0) * hourly_cost * w.run_cost_multiplier, 2)
 
@@ -547,6 +577,11 @@ def build_detailed_schedule(
                     material_id=job.material_id,
                     material_qty=job.material_qty,
                     neural_risk=round(risks.get(job.id, 0.0), 4),
+                    wait_predecessor_min=round(wait_pred, 2),
+                    wait_release_min=round(wait_rel, 2),
+                    wait_line_queue_min=round(wait_line, 2),
+                    wait_maintenance_min=round(wait_maint, 2),
+                    bottleneck_reason=reason,
                 )
             )
             cur_t = end_t

@@ -174,6 +174,27 @@ class OptimizationJobManager:
                     on_progress=_on_progress,
                 )
                 self.repo.save_run(result)
+                val_errors = [
+                    {
+                        "source_name": "ZeroTrustValidator",
+                        "row_num": 0,
+                        "column_name": iss.constraint,
+                        "raw_value": iss.job_id or "",
+                        "message": iss.message,
+                    }
+                    for iss in result.validation.issues
+                ]
+                self.repo.record_script_log(
+                    script_code=f"OPT_{request.method.value.upper()}",
+                    script_name=f"Оптимизация плана ({request.method.value.upper()})",
+                    category="calc",
+                    status="OK" if result.validation.is_valid else "ERROR",
+                    duration_sec=result.runtime_sec,
+                    rows_processed=len(result.operations),
+                    dataset_id=dataset.id,
+                    summary=f"Издержки: {result.kpis.total_cost:.1f}, OTIF: {result.kpis.on_time_pct:.1f}%",
+                    errors=val_errors,
+                )
                 state.result = result
                 state.status = "completed"
                 self._publish(
@@ -181,6 +202,16 @@ class OptimizationJobManager:
                     {"type": "completed", "data": result.model_dump()},
                 )
             except Exception as exc:
+                self.repo.record_script_log(
+                    script_code=f"OPT_{request.method.value.upper()}",
+                    script_name=f"Оптимизация плана ({request.method.value.upper()})",
+                    category="calc",
+                    status="ERROR",
+                    duration_sec=0.0,
+                    dataset_id=dataset.id,
+                    summary=str(exc),
+                    errors=[{"source_name": "Solver", "message": str(exc)}],
+                )
                 state.status = "failed"
                 state.error = str(exc)
                 self._publish(

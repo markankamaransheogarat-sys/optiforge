@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -24,6 +25,11 @@ from app.domain.models import (
 )
 from app.engine.compiled import compile_problem
 from app.engine.neural import NeuroSchedulePolicy, train_neural_policy
+from app.integrations.connectors import (
+    fetch_http_json_table,
+    fetch_sql_table,
+    rows_dicts_to_problem_dataset,
+)
 from app.io.presets import get_preset_dataset, list_presets
 from app.io.spreadsheets import (
     build_dataset_from_mapping,
@@ -33,6 +39,7 @@ from app.io.spreadsheets import (
     parse_pasted_table,
     parse_spreadsheet_upload,
 )
+from app.olap.multicube import build_multicube_bundle
 from app.storage.repository import OptiForgeRepository
 
 router = APIRouter(prefix="/api", tags=["optiforge"])
@@ -109,9 +116,33 @@ class PasteTableRequest(BaseModel):
 async def paste_dataset(req: PasteTableRequest, request: Request) -> ProblemDataset:
     """Import copied Excel/CSV rows directly from clipboard text."""
     _, repo, _, _ = _deps(request)
-    ds = parse_pasted_table(req.raw_text, dataset_name=req.name)
-    compile_problem(ds)
-    return repo.save_dataset(ds)
+    t0 = time.monotonic()
+    try:
+        ds = parse_pasted_table(req.raw_text, dataset_name=req.name)
+        compile_problem(ds)
+        saved = repo.save_dataset(ds)
+        repo.record_script_log(
+            script_code="IMP_CLIPBOARD",
+            script_name="Импорт из буфера Excel (Ctrl+V)",
+            category="import",
+            status="OK",
+            duration_sec=time.monotonic() - t0,
+            rows_processed=len(saved.jobs),
+            dataset_id=saved.id,
+            summary=f"Загружено {len(saved.jobs)} заказов",
+        )
+        return saved
+    except Exception as exc:
+        repo.record_script_log(
+            script_code="IMP_CLIPBOARD",
+            script_name="Импорт из буфера Excel (Ctrl+V)",
+            category="import",
+            status="ERROR",
+            duration_sec=time.monotonic() - t0,
+            summary=str(exc),
+            errors=[{"source_name": "Clipboard", "message": str(exc)}],
+        )
+        raise
 
 
 @router.post("/datasets/upload")
@@ -122,12 +153,36 @@ async def upload_dataset(
 ) -> ProblemDataset:
     """Import an .xlsx, .csv, or .json table into OptiForge."""
     settings, repo, _, _ = _deps(request)
+    t0 = time.monotonic()
     content = await file.read()
     if len(content) > settings.max_upload_bytes:
         raise OptiForgeError("Uploaded file exceeds 10 MB limit", details={"size": len(content)})
-    ds = parse_spreadsheet_upload(file.filename or "upload.csv", content, dataset_name=name)
-    compile_problem(ds)
-    return repo.save_dataset(ds)
+    try:
+        ds = parse_spreadsheet_upload(file.filename or "upload.csv", content, dataset_name=name)
+        compile_problem(ds)
+        saved = repo.save_dataset(ds)
+        repo.record_script_log(
+            script_code="IMP_FILE",
+            script_name=f"Импорт файла ({file.filename})",
+            category="import",
+            status="OK",
+            duration_sec=time.monotonic() - t0,
+            rows_processed=len(saved.jobs),
+            dataset_id=saved.id,
+            summary=f"{len(saved.jobs)} заказов, {len(saved.machines)} линий",
+        )
+        return saved
+    except Exception as exc:
+        repo.record_script_log(
+            script_code="IMP_FILE",
+            script_name=f"Импорт файла ({file.filename})",
+            category="import",
+            status="ERROR",
+            duration_sec=time.monotonic() - t0,
+            summary=str(exc),
+            errors=[{"source_name": file.filename or "upload", "message": str(exc)}],
+        )
+        raise
 
 
 @router.post("/import/inspect")
@@ -151,30 +206,54 @@ async def commit_import(
 ) -> ProblemDataset:
     """Import uploaded XLSX/CSV using confirmed column mappings and explicit parameters."""
     settings, repo, _, _ = _deps(request)
+    t0 = time.monotonic()
     content = await file.read()
     if len(content) > settings.max_upload_bytes:
         raise OptiForgeError("Файл превышает лимит 10 МБ", details={"size": len(content)})
     spec = json.loads(spec_json)
-    ds = build_dataset_from_mapping(
-        filename=file.filename or "upload.csv",
-        content=content,
-        dataset_name=spec.get("dataset_name") or (file.filename or "Новый план"),
-        jobs_sheet=spec["jobs_sheet"],
-        jobs_mapping=spec["jobs_mapping"],
-        machines_sheet=spec.get("machines_sheet") or None,
-        machines_mapping=spec.get("machines_mapping") or None,
-        setups_sheet=spec.get("setups_sheet") or None,
-        setups_mapping=spec.get("setups_mapping") or None,
-        materials_sheet=spec.get("materials_sheet") or None,
-        materials_mapping=spec.get("materials_mapping") or None,
-        explicit_machine_ids=spec.get("explicit_machine_ids") or None,
-        default_setup_min=float(spec.get("default_setup_min") or 0.0),
-        default_setup_cost=float(spec.get("default_setup_cost") or 0.0),
-        makespan_per_hour=float(spec.get("makespan_per_hour") or 0.0),
-        schedule_start_iso=spec.get("schedule_start_iso") or None,
-    )
-    compile_problem(ds)
-    return repo.save_dataset(ds)
+    try:
+        ds = build_dataset_from_mapping(
+            filename=file.filename or "upload.csv",
+            content=content,
+            dataset_name=spec.get("dataset_name") or (file.filename or "Новый план"),
+            jobs_sheet=spec["jobs_sheet"],
+            jobs_mapping=spec["jobs_mapping"],
+            machines_sheet=spec.get("machines_sheet") or None,
+            machines_mapping=spec.get("machines_mapping") or None,
+            setups_sheet=spec.get("setups_sheet") or None,
+            setups_mapping=spec.get("setups_mapping") or None,
+            materials_sheet=spec.get("materials_sheet") or None,
+            materials_mapping=spec.get("materials_mapping") or None,
+            explicit_machine_ids=spec.get("explicit_machine_ids") or None,
+            default_setup_min=float(spec.get("default_setup_min") or 0.0),
+            default_setup_cost=float(spec.get("default_setup_cost") or 0.0),
+            makespan_per_hour=float(spec.get("makespan_per_hour") or 0.0),
+            schedule_start_iso=spec.get("schedule_start_iso") or None,
+        )
+        compile_problem(ds)
+        saved = repo.save_dataset(ds)
+        repo.record_script_log(
+            script_code="IMP_MAPPED",
+            script_name=f"Импорт по маппингу ({file.filename})",
+            category="import",
+            status="OK",
+            duration_sec=time.monotonic() - t0,
+            rows_processed=len(saved.jobs),
+            dataset_id=saved.id,
+            summary=f"{len(saved.jobs)} заказов, {len(saved.machines)} линий, {len(saved.setup_rules)} переналадок",
+        )
+        return saved
+    except Exception as exc:
+        repo.record_script_log(
+            script_code="IMP_MAPPED",
+            script_name=f"Импорт по маппингу ({file.filename})",
+            category="import",
+            status="ERROR",
+            duration_sec=time.monotonic() - t0,
+            summary=str(exc),
+            errors=[{"source_name": file.filename or "import", "message": str(exc)}],
+        )
+        raise
 
 
 @router.get("/templates")
@@ -311,8 +390,19 @@ async def get_run(run_id: str, request: Request) -> OptimizationResult:
 async def export_run_xlsx(run_id: str, request: Request) -> Response:
     """Export optimized schedule, machine utilization, and KPIs as Excel workbook."""
     _, repo, _, _ = _deps(request)
+    t0 = time.monotonic()
     run = repo.get_run(run_id)
     xlsx_bytes = export_schedule_report_xlsx(run)
+    repo.record_script_log(
+        script_code="EXP_XLSX",
+        script_name=f"Экспорт плана и KPI в Excel ({run.method.value.upper()})",
+        category="export",
+        status="OK",
+        duration_sec=time.monotonic() - t0,
+        rows_processed=len(run.operations),
+        dataset_id=run.dataset_id,
+        summary=f"Файл {run.dataset_id}_{run.method.value}.xlsx",
+    )
     return Response(
         content=xlsx_bytes,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -346,6 +436,7 @@ async def train_neural(req: NeuralTrainRequest, request: Request) -> dict[str, A
         if req.include_stored_datasets
         else None
     )
+    t0 = time.monotonic()
     summary = train_neural_policy(
         policy,
         num_instances=req.num_instances,
@@ -353,6 +444,15 @@ async def train_neural(req: NeuralTrainRequest, request: Request) -> dict[str, A
         extra_datasets=extra,
         save_path=settings.neural_weights_path,
         seed=req.seed,
+    )
+    repo.record_script_log(
+        script_code="TRAIN_MLP",
+        script_name="Дообучение нейросети NeuroSchedule MLP",
+        category="calc",
+        status="OK",
+        duration_sec=time.monotonic() - t0,
+        rows_processed=summary.sample_count,
+        summary=f"val_loss={summary.val_loss:.4f}, прирост vs EDD={summary.uplift_vs_edd_pct:+.2f}%",
     )
     return {
         "epochs": summary.epochs,
@@ -407,4 +507,183 @@ async def benchmark_all_methods(
                 "is_valid": res.validation.is_valid,
             }
         )
+    repo.record_script_log(
+        script_code="BENCHMARK_7",
+        script_name="Бенчмарк 7 алгоритмов планирования",
+        category="calc",
+        status="OK",
+        duration_sec=round(sum(r["runtime_sec"] for r in results), 3),
+        rows_processed=len(ds.jobs),
+        dataset_id=dataset_id,
+        summary=f"Лучший: {min(results, key=lambda x: x['total_cost'])['method'].upper()}",
+    )
     return {"dataset_id": dataset_id, "dataset_name": ds.name, "results": results}
+
+
+# --- D01.01 Script Audit Logs, OLAP MultiCube & External DB/HTTP Connectors ---
+
+
+@router.get("/scripts/logs")
+async def get_script_logs(request: Request, limit: int = 50) -> list[dict[str, Any]]:
+    """Return execution audit log entries for D01.01 script monitoring."""
+    _, repo, _, _ = _deps(request)
+    return repo.list_script_logs(limit=limit)
+
+
+@router.get("/scripts/logs/{log_id}/errors")
+async def get_script_log_errors(log_id: str, request: Request) -> list[dict[str, Any]]:
+    """Drill down into detailed row-level errors for a script log record."""
+    _, repo, _, _ = _deps(request)
+    return repo.get_log_errors(log_id)
+
+
+class SqlConnectorRequest(BaseModel):
+    """Read-only SQL connector request for PostgreSQL or SQLite."""
+
+    engine: str = Field(default="sqlite")
+    dsn: str = Field(..., min_length=1)
+    query: str = Field(..., min_length=6)
+    dataset_name: str = Field(default="SQL Импорт")
+    mapping: dict[str, str] | None = None
+
+
+@router.post("/integrations/sql/preview")
+async def sql_preview(req: SqlConnectorRequest) -> dict[str, Any]:
+    """Preview columns and first rows from a read-only PostgreSQL/SQLite query."""
+    res = await fetch_sql_table(engine=req.engine, dsn=req.dsn, query=req.query, limit=25)
+    return {
+        "columns": res["columns"],
+        "preview_rows": res["rows"][:10],
+        "row_count": res["row_count"],
+    }
+
+
+@router.post("/integrations/sql/import")
+async def sql_import(req: SqlConnectorRequest, request: Request) -> ProblemDataset:
+    """Import rows from PostgreSQL/SQLite into OptiForge and record script audit log."""
+    _, repo, _, _ = _deps(request)
+    t0 = time.monotonic()
+    try:
+        res = await fetch_sql_table(engine=req.engine, dsn=req.dsn, query=req.query)
+        ds, row_errors = rows_dicts_to_problem_dataset(
+            raw_rows=res["rows"],
+            dataset_name=req.dataset_name,
+            source_label=f"SQL:{req.engine}",
+            mapping=req.mapping,
+        )
+        compile_problem(ds)
+        saved = repo.save_dataset(ds)
+        repo.record_script_log(
+            script_code=f"IMP_{req.engine.upper()}",
+            script_name=f"Импорт из {req.engine.upper()} (OLTP)",
+            category="import",
+            status="OK" if not row_errors else "ERROR",
+            duration_sec=time.monotonic() - t0,
+            rows_processed=len(saved.jobs),
+            dataset_id=saved.id,
+            summary=f"Импортировано {len(saved.jobs)} строк",
+            errors=row_errors,
+        )
+        return saved
+    except Exception as exc:
+        repo.record_script_log(
+            script_code=f"IMP_{req.engine.upper()}",
+            script_name=f"Импорт из {req.engine.upper()} (OLTP)",
+            category="import",
+            status="ERROR",
+            duration_sec=time.monotonic() - t0,
+            summary=str(exc),
+            errors=[{"source_name": req.engine, "message": str(exc)}],
+        )
+        raise
+
+
+class HttpConnectorRequest(BaseModel):
+    """External REST JSON connector request."""
+
+    url: str = Field(..., min_length=8)
+    dataset_name: str = Field(default="REST API Импорт")
+    mapping: dict[str, str] | None = None
+
+
+@router.post("/integrations/http/preview")
+async def http_preview(req: HttpConnectorRequest) -> dict[str, Any]:
+    """Preview JSON array columns and rows from an external REST source."""
+    res = await fetch_http_json_table(url=req.url, limit=25)
+    return {
+        "columns": res["columns"],
+        "preview_rows": res["rows"][:10],
+        "row_count": res["row_count"],
+    }
+
+
+@router.post("/integrations/http/import")
+async def http_import(req: HttpConnectorRequest, request: Request) -> ProblemDataset:
+    """Import rows from external REST JSON source and record script audit log."""
+    _, repo, _, _ = _deps(request)
+    t0 = time.monotonic()
+    try:
+        res = await fetch_http_json_table(url=req.url)
+        ds, row_errors = rows_dicts_to_problem_dataset(
+            raw_rows=res["rows"],
+            dataset_name=req.dataset_name,
+            source_label="REST_API",
+            mapping=req.mapping,
+        )
+        compile_problem(ds)
+        saved = repo.save_dataset(ds)
+        repo.record_script_log(
+            script_code="IMP_REST",
+            script_name="Импорт из внешнего REST API",
+            category="import",
+            status="OK" if not row_errors else "ERROR",
+            duration_sec=time.monotonic() - t0,
+            rows_processed=len(saved.jobs),
+            dataset_id=saved.id,
+            summary=f"Импортировано {len(saved.jobs)} строк",
+            errors=row_errors,
+        )
+        return saved
+    except Exception as exc:
+        repo.record_script_log(
+            script_code="IMP_REST",
+            script_name="Импорт из внешнего REST API",
+            category="import",
+            status="ERROR",
+            duration_sec=time.monotonic() - t0,
+            summary=str(exc),
+            errors=[{"source_name": "REST_API", "message": str(exc)}],
+        )
+        raise
+
+
+@router.get("/olap/{dataset_id}/multicube")
+async def get_olap_multicube(
+    dataset_id: str,
+    request: Request,
+    run_id: str | None = None,
+    compare_run_id: str | None = None,
+) -> dict[str, Any]:
+    """Return OLAP dimensions, material balance ledger, flowchart, and version delta cube."""
+    _, repo, _, _ = _deps(request)
+    ds = repo.get_dataset(dataset_id)
+    versions = repo.list_runs(dataset_id=dataset_id, limit=25)
+
+    active_run: OptimizationResult | None = None
+    if run_id:
+        active_run = repo.get_run(run_id)
+    elif versions:
+        active_run = repo.get_run(versions[0]["run_id"])
+
+    compare_run: OptimizationResult | None = None
+    if compare_run_id:
+        compare_run = repo.get_run(compare_run_id)
+    elif len(versions) >= 2:
+        compare_run = repo.get_run(versions[1]["run_id"])
+
+    return build_multicube_bundle(
+        ds,
+        versions=versions,
+        active_run=active_run,
+        compare_run=compare_run,
+    )
