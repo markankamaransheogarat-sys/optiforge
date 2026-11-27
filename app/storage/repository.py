@@ -13,9 +13,10 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
-from app.domain.errors import ResourceNotFoundError
+from app.domain.errors import DatasetValidationError, ResourceNotFoundError
 from app.domain.models import DatasetSummary, OptimizationResult, ProblemDataset
 from app.universal.models import (
+    AuditTrailEntry,
     UniversalModel,
     UniversalModelSummary,
     UniversalScenarioRecord,
@@ -143,6 +144,21 @@ class OptiForgeRepository:
                     salt TEXT NOT NULL,
                     created_at TEXT NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS audit_trail (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    entity_type TEXT NOT NULL,
+                    entity_id TEXT NOT NULL,
+                    actor TEXT NOT NULL,
+                    action TEXT NOT NULL,
+                    field TEXT NOT NULL DEFAULT '',
+                    old_value TEXT NOT NULL DEFAULT '',
+                    new_value TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_audit_trail_created
+                ON audit_trail(created_at DESC);
                 """
             )
 
@@ -394,8 +410,11 @@ class OptiForgeRepository:
         self,
         model: UniversalModel,
         last_result: UniversalSolveResult | None = None,
+        *,
+        actor: str = "planner@optiforge.local",
+        bypass_lock: bool = False,
     ) -> UniversalModel:
-        """Create or update a Universal Business Model in SQLite."""
+        """Create or update a Universal Business Model in SQLite with lock & audit protection."""
         now = datetime.now(UTC).isoformat()
         model_id = model.id or f"univ-{uuid.uuid4().hex[:10]}"
         saved = model.model_copy(update={"id": model_id})
@@ -404,9 +423,15 @@ class OptiForgeRepository:
 
         with self._conn() as conn:
             existing = conn.execute(
-                "SELECT created_at, last_result_json FROM universal_models WHERE id = ?",
+                "SELECT payload_json, created_at, last_result_json FROM universal_models WHERE id = ?",
                 (model_id,),
             ).fetchone()
+            if existing is not None and not bypass_lock:
+                old_m = UniversalModel.model_validate_json(existing["payload_json"])
+                if old_m.workflow_status == "LOCKED":
+                    raise DatasetValidationError(
+                        f"Модель '{old_m.name}' заморожена (LOCKED) пользователем '{old_m.locked_by or 'director'}'. Снимите блокировку перед правкой."
+                    )
             created_at = existing["created_at"] if existing else now
             if res_json is None and existing is not None:
                 res_json = existing["last_result_json"]
@@ -435,6 +460,28 @@ class OptiForgeRepository:
                     payload_json,
                     res_json,
                     created_at,
+                    now,
+                ),
+            )
+            action_name = "UPDATE_MODEL" if existing is not None else "CREATE_MODEL"
+            old_lbl = (
+                f"{UniversalModel.model_validate_json(existing['payload_json']).version_tag} ({len(UniversalModel.model_validate_json(existing['payload_json']).variables)} перем.)"
+                if existing is not None
+                else "—"
+            )
+            conn.execute(
+                """
+                INSERT INTO audit_trail (entity_type, entity_id, actor, action, field, old_value, new_value, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    "universal_model",
+                    model_id,
+                    actor,
+                    action_name,
+                    saved.name,
+                    old_lbl,
+                    f"{saved.version_tag} [{saved.workflow_status}] ({len(saved.variables)} перем.)",
                     now,
                 ),
             )
@@ -483,6 +530,8 @@ class OptiForgeRepository:
                     id=row["id"],
                     domain_category=row["domain_category"],
                     version_tag=row["version_tag"],
+                    workflow_status=m.workflow_status,
+                    locked_by=m.locked_by,
                     name=row["name"],
                     description=row["description"],
                     sense=m.sense,
@@ -663,3 +712,39 @@ class OptiForgeRepository:
                 "SELECT username, role, display_name, created_at FROM users ORDER BY created_at ASC"
             ).fetchall()
         return [dict(r) for r in rows]
+
+    def record_audit(
+        self,
+        *,
+        entity_type: str,
+        entity_id: str,
+        actor: str,
+        action: str,
+        field: str = "",
+        old_value: str = "",
+        new_value: str = "",
+    ) -> None:
+        """Append immutable cell/governance audit entry."""
+        now = datetime.now(UTC).isoformat()
+        with self._conn() as conn:
+            conn.execute(
+                """
+                INSERT INTO audit_trail (entity_type, entity_id, actor, action, field, old_value, new_value, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (entity_type, entity_id, actor, action, field, old_value, new_value, now),
+            )
+
+    def list_audit_trail(self, limit: int = 50) -> list[AuditTrailEntry]:
+        """Fetch latest cell & workflow governance audit trail entries."""
+        with self._conn() as conn:
+            rows = conn.execute(
+                """
+                SELECT id, entity_type, entity_id, actor, action, field, old_value, new_value, created_at
+                FROM audit_trail
+                ORDER BY id DESC
+                LIMIT ?
+                """,
+                (limit,),
+            ).fetchall()
+        return [AuditTrailEntry(**dict(r)) for r in rows]

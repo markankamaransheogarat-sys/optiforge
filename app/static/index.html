@@ -419,6 +419,9 @@
               <button id="btn-run-cascade" class="btn btn-primary small">
                 ▶ Запустить сквозной пересчёт компании
               </button>
+              <button id="btn-cascade-matrix" class="btn btn-charcoal small">
+                ⚡ Матрица 3 сценариев (Kinaxis)
+              </button>
             </div>
           </div>
           <div
@@ -486,6 +489,92 @@
                   </tr>
                 </thead>
                 <tbody id="cascade-steps-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+          <div id="cascade-matrix-box" class="hidden" style="margin-top: 12px">
+            <strong style="display: block; margin-bottom: 6px"
+              >Матрица параллельного сравнения сценариев (Кризис 0.75x | Базовый
+              1.0x | Рост +25%)</strong
+            >
+            <div class="table-wrap" style="max-height: 240px">
+              <table class="grid-table">
+                <thead>
+                  <tr>
+                    <th>Контур бизнеса</th>
+                    <th>Кризис (-25%)</th>
+                    <th>Базовый план (1.0x)</th>
+                    <th>Рост спроса (+25%)</th>
+                  </tr>
+                </thead>
+                <tbody id="cascade-matrix-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <div class="two-col">
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h3>
+                  Дерево драйверов стоимости (Value Driver Tree — o9 / Pigment)
+                </h3>
+                <p class="card-sub">
+                  Живая модель формирования EBITDA холдинга: крутите ползунки
+                  What-If (%) на любом драйвере
+                </p>
+              </div>
+              <div style="display: flex; gap: 6px">
+                <button id="btn-vdt-reload" class="btn btn-outline small">
+                  Сбросить What-If
+                </button>
+              </div>
+            </div>
+            <div id="vdt-banner" class="vdt-banner">
+              <div>
+                <div class="muted" style="color: #cbd5e1; font-size: 11px">
+                  КОНСОЛИДИРОВАННАЯ EBITDA (WHAT-IF)
+                </div>
+                <div
+                  class="mono"
+                  style="font-size: 20px; font-weight: 700"
+                  id="vdt-root-val"
+                >
+                  —
+                </div>
+              </div>
+              <div id="vdt-root-delta" class="tag tag-neutral mono">
+                База (0.0%)
+              </div>
+            </div>
+            <div id="vdt-grid" class="vdt-grid"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h3>Журнал согласований и истории правок (Audit Trail)</h3>
+                <p class="card-sub">
+                  Кто, когда, в какой модели сменил параметры или статус
+                  Workflow
+                </p>
+              </div>
+              <button id="btn-audit-refresh" class="btn btn-outline small">
+                Обновить
+              </button>
+            </div>
+            <div class="table-wrap" style="max-height: 360px">
+              <table class="grid-table">
+                <thead>
+                  <tr>
+                    <th>Время</th>
+                    <th>Пользователь</th>
+                    <th>Действие / Модель</th>
+                    <th>Было → Стало</th>
+                  </tr>
+                </thead>
+                <tbody id="audit-trail-tbody"></tbody>
               </table>
             </div>
           </div>
@@ -871,13 +960,46 @@
                 Срез: Сравнение версий (Δ)
               </button>
             </div>
-            <input
-              id="ops-search"
-              class="ctrl-input small"
-              type="text"
-              placeholder="Фильтр по заказу, линии, причине..."
-              style="width: 240px"
-            />
+            <div
+              style="
+                display: flex;
+                gap: 10px;
+                align-items: center;
+                flex-wrap: wrap;
+              "
+            >
+              <label
+                style="
+                  display: flex;
+                  align-items: center;
+                  gap: 4px;
+                  font-size: 12px;
+                  cursor: pointer;
+                "
+              >
+                <input id="mc-pivot-mode" type="checkbox" />
+                🌳 Иерархия (Линия → Семейство)
+              </label>
+              <label
+                style="
+                  display: flex;
+                  align-items: center;
+                  gap: 4px;
+                  font-size: 12px;
+                  cursor: pointer;
+                "
+              >
+                <input id="mc-hide-empty" type="checkbox" />
+                Скрыть нулевые (Hide Empty)
+              </label>
+              <input
+                id="ops-search"
+                class="ctrl-input small"
+                type="text"
+                placeholder="Фильтр по заказу, линии, причине..."
+                style="width: 220px"
+              />
+            </div>
           </div>
 
           <div id="mc-plan" class="mc-panel active">
@@ -1295,6 +1417,20 @@
               <button id="btn-univ-solve" class="btn btn-primary">
                 Найти оптимум (HiGHS)
               </button>
+              <span id="univ-wf-badge" class="tag tag-neutral mono">DRAFT</span>
+              <select
+                id="univ-wf-select"
+                class="ctrl-select small"
+                style="width: 130px"
+              >
+                <option value="DRAFT">Черновик (DRAFT)</option>
+                <option value="IN_REVIEW">На согласовании</option>
+                <option value="APPROVED">Утверждено</option>
+                <option value="LOCKED">Заморожено 🔒</option>
+              </select>
+              <button id="btn-univ-wf-set" class="btn btn-outline small">
+                Статус
+              </button>
             </div>
           </div>
 
@@ -1518,6 +1654,77 @@
                   </tr>
                 </thead>
                 <tbody id="univ-compare-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+          <div
+            style="
+              margin-top: 12px;
+              padding: 10px;
+              background: var(--surface-alt);
+              border: 1px solid var(--border);
+              border-radius: 5px;
+            "
+          >
+            <div
+              style="
+                display: flex;
+                justify-content: space-between;
+                align-items: center;
+                gap: 8px;
+                flex-wrap: wrap;
+                margin-bottom: 6px;
+              "
+            >
+              <strong
+                >Top-Down Breakback (Optimacros / Anaplan — разнесение цели
+                сверху-вниз)</strong
+              >
+              <div
+                style="
+                  display: flex;
+                  gap: 6px;
+                  align-items: center;
+                  flex-wrap: wrap;
+                "
+              >
+                <input
+                  id="breakback-target"
+                  class="ctrl-input small mono"
+                  type="number"
+                  step="1"
+                  placeholder="Целевая сумма перем."
+                  style="width: 160px"
+                />
+                <select
+                  id="breakback-mode"
+                  class="ctrl-select small"
+                  style="width: 150px"
+                >
+                  <option value="proportional" selected>Пропорционально</option>
+                  <option value="equal">Равномерно</option>
+                </select>
+                <button id="btn-breakback-run" class="btn btn-charcoal small">
+                  ↘ Разнести цель (Breakback)
+                </button>
+              </div>
+            </div>
+            <div
+              id="breakback-wrap"
+              class="table-wrap hidden"
+              style="max-height: 170px"
+            >
+              <table class="grid-table">
+                <thead>
+                  <tr>
+                    <th>Переменная</th>
+                    <th>Было</th>
+                    <th>Стало (Breakback)</th>
+                    <th>Δ</th>
+                    <th>Ограничение [LB..UB]</th>
+                  </tr>
+                </thead>
+                <tbody id="breakback-tbody"></tbody>
               </table>
             </div>
           </div>

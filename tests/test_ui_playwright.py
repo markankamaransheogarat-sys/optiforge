@@ -73,7 +73,19 @@ def test_real_browser_e2e_cockpit_universal_bom_blackouts_gantt(tmp_path: Path) 
             assert page.locator("#cascade-steps-tbody tr").count() == 5
             assert "БАЛАНС СОГЛАСОВАН" in page.inner_text("#cascade-status-tag")
 
-            # 2) Universal Constructor: Load template -> Solve -> Save to DB -> Copilot Memo
+            # 1b) Kinaxis 3-Scenario Matrix & Value Driver Tree live sliders
+            page.click("#btn-cascade-matrix")
+            page.wait_for_selector("#cascade-matrix-tbody tr", timeout=10000)
+            assert page.locator("#cascade-matrix-tbody tr").count() == 6
+
+            page.wait_for_selector("#vdt-grid input[data-vdt-slider]", timeout=8000)
+            root_before = page.inner_text("#vdt-root-val")
+            slider = page.locator("#vdt-grid input[data-vdt-slider]").first
+            slider.fill("35")
+            slider.dispatch_event("input")
+            assert page.inner_text("#vdt-root-val") != root_before
+
+            # 2) Universal Constructor: Load template -> Solve -> Save -> OptiFlow Workflow -> Breakback -> Copilot Memo
             page.click('.wb-tab[data-sheet="universal"]')
             page.click("#btn-univ-load-tmpl")
             page.click("#btn-univ-solve")
@@ -82,6 +94,19 @@ def test_real_browser_e2e_cockpit_universal_bom_blackouts_gantt(tmp_path: Path) 
 
             page.click("#btn-univ-save")
             page.wait_for_selector("#univ-scenarios-tbody tr", timeout=8000)
+
+            page.select_option("#univ-wf-select", "IN_REVIEW")
+            page.click("#btn-univ-wf-set")
+            page.wait_for_function(
+                "document.getElementById('univ-wf-badge')?.textContent?.includes('IN_REVIEW')",
+                timeout=8000,
+            )
+
+            page.fill("#breakback-target", "250")
+            page.click("#btn-breakback-run")
+            page.wait_for_selector("#breakback-tbody tr", timeout=8000)
+            assert page.locator("#breakback-tbody tr").count() >= 4
+
             page.click("#btn-univ-copilot")
             page.wait_for_selector("#univ-copilot-memo:not(.hidden)", timeout=8000)
             assert "Заключение:" in page.inner_text("#univ-copilot-memo")
@@ -122,6 +147,12 @@ def test_real_browser_e2e_cockpit_universal_bom_blackouts_gantt(tmp_path: Path) 
             page.click("#btn-run-montecarlo")
             page.wait_for_selector("#montecarlo-box:not(.hidden)", timeout=8000)
             assert "Индекс устойчивости" in page.inner_text("#montecarlo-box")
+
+            # 3b) MultiCube Hierarchical Pivot grouping & Hide Empty toggle
+            page.click('.wb-tab[data-sheet="multicube"]')
+            page.check("#mc-pivot-mode")
+            page.wait_for_selector("#sheet-multicube .pivot-group-row", timeout=5000)
+            assert page.locator("#sheet-multicube .pivot-group-row").count() >= 1
 
             # 4) Verify D01.01 audit logs populated
             page.click('.wb-tab[data-sheet="d01"]')

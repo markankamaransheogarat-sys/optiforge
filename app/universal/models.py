@@ -52,12 +52,17 @@ DomainCategory = Literal[
 ]
 
 
+WorkflowStatus = Literal["DRAFT", "IN_REVIEW", "APPROVED", "LOCKED"]
+
+
 class UniversalModel(BaseModel):
     """Complete arbitrary multi-domain business / FP&A / fleet / HR optimization problem."""
 
     id: str | None = None
     domain_category: DomainCategory = "general"
     version_tag: str = Field(default="План", max_length=40)
+    workflow_status: WorkflowStatus = "DRAFT"
+    locked_by: str | None = None
     name: str = Field(default="Универсальная бизнес-модель", min_length=1, max_length=160)
     description: str = Field(default="", max_length=600)
     sense: Literal["maximize", "minimize"] = "maximize"
@@ -118,6 +123,8 @@ class UniversalModelSummary(BaseModel):
     id: str
     domain_category: str
     version_tag: str
+    workflow_status: str = "DRAFT"
+    locked_by: str | None = None
     name: str
     description: str
     sense: str
@@ -287,3 +294,81 @@ class ScenarioCompareResponse(BaseModel):
     objective_b: float
     objective_delta: float
     variables_delta: list[ScenarioDeltaVar]
+
+
+class WorkflowTransitionRequest(BaseModel):
+    """OptiFlow governance status change request."""
+
+    status: WorkflowStatus
+
+
+class BreakbackRequest(BaseModel):
+    """Anaplan/Optimacros-style top-down proportional breakback request."""
+
+    model: UniversalModel
+    current_values: dict[str, float] = Field(default_factory=dict)
+    target_total: float
+    mode: Literal["proportional", "equal"] = "proportional"
+
+
+class BreakbackAllocation(BaseModel):
+    """Single variable result after top-down breakback disaggregation."""
+
+    id: str
+    name: str
+    unit: str
+    old_value: float
+    new_value: float
+    delta: float
+    clamped_by_bound: bool
+
+
+class BreakbackResponse(BaseModel):
+    """Full result of top-down breakback calculation respecting variable bounds."""
+
+    requested_total: float
+    achieved_total: float
+    residual: float
+    allocations: list[BreakbackAllocation]
+
+
+class DriverNode(BaseModel):
+    """Node in the interactive Value Driver Tree (o9 Digital Brain / Pigment style)."""
+
+    id: str
+    label: str
+    parent_id: str | None = None
+    unit: str = "млн ₽"
+    base_value: float
+    sign: Literal[1, -1] = 1
+    is_leaf: bool = False
+    formula_hint: str = ""
+
+
+class DriverTreeResponse(BaseModel):
+    """Consolidated financial-operational Value Driver Tree."""
+
+    root_ebitda: float
+    currency_unit: str = "млн ₽"
+    nodes: list[DriverNode]
+
+
+class CascadeMatrixResponse(BaseModel):
+    """Side-by-side 3-scenario concurrent comparison (Kinaxis RapidResponse style)."""
+
+    scenarios: list[IBPCascadeResponse]
+    domain_titles: dict[str, str]
+
+
+class AuditTrailEntry(BaseModel):
+    """Cell/model governance audit log record (Who, When, Old -> New)."""
+
+    id: int
+    entity_type: str
+    entity_id: str
+    actor: str
+    action: str
+    field: str
+    old_value: str
+    new_value: str
+    created_at: str

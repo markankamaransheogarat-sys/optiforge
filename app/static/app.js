@@ -405,11 +405,15 @@ function renderMaterialLedger(ledger) {
   const tbody = $("mat-ledger-tbody");
   tbody.innerHTML = "";
   const anchor = state.activeDataset?.schedule_start_iso || null;
-  if (!ledger.length) {
-    tbody.innerHTML = `<tr><td colspan="8" class="muted" style="text-align:center;padding:18px;">Сырьё (BOM) в модели не задано.</td></tr>`;
+  const hideEmpty = Boolean($("mc-hide-empty")?.checked);
+  const rows = hideEmpty
+    ? ledger.filter((ev) => Math.abs(ev.delta) > 1e-6 || ev.shortage > 1e-6)
+    : ledger;
+  if (!rows.length) {
+    tbody.innerHTML = `<tr><td colspan="8" class="muted" style="text-align:center;padding:18px;">Нет активных движений сырья (BOM).</td></tr>`;
     return;
   }
-  for (const ev of ledger) {
+  for (const ev of rows) {
     const kindTag =
       ev.event_type === "REPLENISH"
         ? `<span class="tag tag-ok">ПРИХОД</span>`
@@ -771,19 +775,23 @@ function renderMachineCards(res) {
 
 function renderOperationsTable(res) {
   const query = ($("ops-search").value || "").trim().toLowerCase();
+  const pivotMode = Boolean($("mc-pivot-mode")?.checked);
+  const hideEmpty = Boolean($("mc-hide-empty")?.checked);
   const tbody = $("ops-tbody");
   tbody.innerHTML = "";
   const anchor = res.schedule_start_iso || null;
   const filtered = res.operations.filter(
     (o) =>
-      !query ||
-      o.job_id.toLowerCase().includes(query) ||
-      o.sku.toLowerCase().includes(query) ||
-      o.machine_id.toLowerCase().includes(query) ||
-      o.family.toLowerCase().includes(query) ||
-      o.bottleneck_reason.toLowerCase().includes(query),
+      (!hideEmpty || o.tardiness_min > 0 || o.setup_min > 0) &&
+      (!query ||
+        o.job_id.toLowerCase().includes(query) ||
+        o.sku.toLowerCase().includes(query) ||
+        o.machine_id.toLowerCase().includes(query) ||
+        o.family.toLowerCase().includes(query) ||
+        o.bottleneck_reason.toLowerCase().includes(query)),
   );
-  for (const op of filtered) {
+
+  const mkRow = (op) => {
     const tr = document.createElement("tr");
     const reasonTag =
       op.tardiness_min > 0
@@ -802,7 +810,43 @@ function renderOperationsTable(res) {
       <td>${reasonTag}</td>
       <td class="mono">${(op.neural_risk * 100).toFixed(0)}%</td>
     `;
-    tbody.appendChild(tr);
+    return tr;
+  };
+
+  if (!pivotMode) {
+    for (const op of filtered) tbody.appendChild(mkRow(op));
+    return;
+  }
+
+  // Hierarchical Pivot Grouping (Machine -> Family -> Operations) with collapsible groups
+  const groups = new Map();
+  for (const op of filtered) {
+    const gKey = `${op.machine_id}|||${op.family}`;
+    if (!groups.has(gKey))
+      groups.set(gKey, { machine: op.machine_id, family: op.family, ops: [] });
+    groups.get(gKey).ops.push(op);
+  }
+  for (const grp of groups.values()) {
+    const sumSetup = grp.ops.reduce((s, o) => s + o.setup_min, 0);
+    const sumTard = grp.ops.reduce((s, o) => s + o.tardiness_min, 0);
+    const gTr = document.createElement("tr");
+    gTr.className = "pivot-group-row";
+    gTr.innerHTML = `
+      <td colspan="5">▾ <strong>${esc(grp.machine)}</strong> → <span class="mono">${esc(grp.family)}</span> (${grp.ops.length} опер.)</td>
+      <td class="mono">${Math.round(sumSetup)}м</td>
+      <td colspan="2" class="muted">Агрегат группы</td>
+      <td class="mono" style="color:${sumTard > 0 ? "#b91c1c" : "var(--ok-text)"}">${Math.round(sumTard)}м</td>
+      <td colspan="2"></td>
+    `;
+    const childRows = grp.ops.map(mkRow);
+    gTr.onclick = () => {
+      const hidden = childRows[0]?.classList.toggle("hidden");
+      for (let i = 1; i < childRows.length; i++) {
+        childRows[i].classList.toggle("hidden", hidden);
+      }
+    };
+    tbody.appendChild(gTr);
+    for (const cr of childRows) tbody.appendChild(cr);
   }
 }
 
@@ -1974,6 +2018,15 @@ function wireEvents() {
     "input",
     () => state.activeResult && renderOperationsTable(state.activeResult),
   );
+  $("mc-pivot-mode")?.addEventListener(
+    "change",
+    () => state.activeResult && renderOperationsTable(state.activeResult),
+  );
+  $("mc-hide-empty")?.addEventListener("change", () => {
+    if (state.activeResult) renderOperationsTable(state.activeResult);
+    if (state.multicube?.material_balance)
+      renderMaterialLedger(state.multicube.material_balance);
+  });
   $("btn-run-benchmark").addEventListener("click", runBenchmark);
   $("btn-train-neural").addEventListener("click", trainNeural);
 
@@ -2114,6 +2167,20 @@ function renderUniversalEditor() {
   $("univ-domain").value = m.domain_category || "general";
   $("univ-version").value = m.version_tag || "План";
   $("univ-sense").value = m.sense;
+  const wf = m.workflow_status || "DRAFT";
+  if ($("univ-wf-badge")) {
+    $("univ-wf-badge").textContent = wf === "LOCKED" ? "LOCKED 🔒" : wf;
+    $("univ-wf-badge").className = `tag mono ${
+      wf === "APPROVED"
+        ? "tag-ok"
+        : wf === "LOCKED"
+          ? "tag-err"
+          : wf === "IN_REVIEW"
+            ? "tag-warn"
+            : "tag-neutral"
+    }`;
+  }
+  if ($("univ-wf-select")) $("univ-wf-select").value = wf;
 
   // Variables table
   const vWrap = $("univ-vars-wrap");

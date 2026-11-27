@@ -251,7 +251,327 @@
     }
   }
 
+  // ---------- 5. Kinaxis 3-Scenario Parallel Matrix ----------
+  async function runCascadeMatrix() {
+    const btn = byId("btn-cascade-matrix");
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = "Расчёт 3 сценариев...";
+    }
+    try {
+      const mat = await apiFetch("/api/ibp/cascade/compare-matrix", {
+        method: "POST",
+      });
+      const box = byId("cascade-matrix-box");
+      const tbody = byId("cascade-matrix-tbody");
+      if (!box || !tbody) return;
+      box.classList.remove("hidden");
+
+      const domainOrder = [
+        "sales_sop",
+        "rail_fleet",
+        "logistics",
+        "hr_wfm",
+        "fpa",
+      ];
+      const byDomain = (scen, dom) =>
+        (scen.steps || []).find((s) => s.domain_category === dom);
+
+      tbody.innerHTML = domainOrder
+        .map((dom) => {
+          const title = (mat.domain_titles && mat.domain_titles[dom]) || dom;
+          const cells = (mat.scenarios || [])
+            .map((sc) => {
+              const st = byDomain(sc, dom);
+              if (!st) return "<td>—</td>";
+              const cls = st.status === "OPTIMAL" ? "tag-ok" : "tag-warn";
+              return `<td class="mono"><span class="tag ${cls}">${esc(st.status)}</span> <strong>${fmtCost(st.objective_value)}</strong></td>`;
+            })
+            .join("");
+          return `<tr><td><strong>${esc(title)}</strong></td>${cells}</tr>`;
+        })
+        .join("");
+
+      const footCells = (mat.scenarios || [])
+        .map(
+          (sc) =>
+            `<td class="mono"><strong>${fmtCost(sc.consolidated_ebitda_est)} млн ₽</strong><br><span class="muted">${sc.is_all_feasible ? "Баланс ОК" : "Есть разрывы"}</span></td>`,
+        )
+        .join("");
+      tbody.innerHTML += `<tr style="background:#f8fafc;border-top:2px solid #cbd5e1;"><td><strong>ИТОГО КОНТУРА</strong></td>${footCells}</tr>`;
+
+      toast("Матрица 3 сценариев Kinaxis рассчитана");
+    } catch (err) {
+      toast(err.message, "err");
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = "Матрица 3 сценариев (Stress / Base / Upside)";
+      }
+    }
+  }
+
+  // ---------- 6. Value Driver Tree (o9 / Pigment) with Live What-If Sliders ----------
+  let currentDriverTree = null;
+  const vdtSliders = {};
+
+  function recomputeDriverTreeLive() {
+    if (!currentDriverTree) return;
+    const nodes = currentDriverTree.nodes || [];
+    const groups = nodes.filter((n) => n.parent_id === "ROOT_EBITDA");
+    let rootDelta = 0;
+
+    for (const g of groups) {
+      const children = nodes.filter((n) => n.parent_id === g.id);
+      let gLive = g.base_value;
+      if (children.length > 0) {
+        let childDeltaSum = 0;
+        for (const c of children) {
+          const pct = vdtSliders[c.id] || 0;
+          const cLive = c.base_value * (1 + pct / 100);
+          childDeltaSum += (cLive - c.base_value) * c.sign;
+          const valEl = document.querySelector(`[data-vdt-val="${c.id}"]`);
+          if (valEl) valEl.textContent = `${cLive.toFixed(2)} ${c.unit}`;
+          const pctEl = document.querySelector(`[data-vdt-pct="${c.id}"]`);
+          if (pctEl) pctEl.textContent = `${pct >= 0 ? "+" : ""}${pct}%`;
+        }
+        gLive = g.base_value + childDeltaSum;
+      } else {
+        const pct = vdtSliders[g.id] || 0;
+        gLive = g.base_value * (1 + pct / 100);
+        const pctEl = document.querySelector(`[data-vdt-pct="${g.id}"]`);
+        if (pctEl) pctEl.textContent = `${pct >= 0 ? "+" : ""}${pct}%`;
+      }
+      rootDelta += (gLive - g.base_value) * g.sign;
+      const gEl = document.querySelector(`[data-vdt-grp="${g.id}"]`);
+      if (gEl) {
+        gEl.textContent = `${g.sign < 0 ? "−" : "+"}${gLive.toFixed(2)} ${g.unit}`;
+      }
+    }
+
+    const liveRoot = currentDriverTree.root_ebitda + rootDelta;
+    const rootValEl = byId("vdt-root-val");
+    const rootDeltaEl = byId("vdt-root-delta");
+    if (rootValEl) rootValEl.textContent = `${liveRoot.toFixed(2)} млн ₽`;
+    if (rootDeltaEl) {
+      rootDeltaEl.textContent = `Δ: ${rootDelta >= 0 ? "+" : ""}${rootDelta.toFixed(2)} млн ₽`;
+      rootDeltaEl.className = `tag ${rootDelta > 0.01 ? "tag-ok" : rootDelta < -0.01 ? "tag-err" : ""} mono`;
+    }
+  }
+
+  function renderDriverTree() {
+    const grid = byId("vdt-grid");
+    if (!grid || !currentDriverTree) return;
+    const nodes = currentDriverTree.nodes || [];
+    const groups = nodes.filter((n) => n.parent_id === "ROOT_EBITDA");
+
+    grid.innerHTML = groups
+      .map((g) => {
+        const children = nodes.filter((n) => n.parent_id === g.id);
+        const signBadge =
+          g.sign > 0
+            ? `<span class="tag tag-ok mono">+${g.base_value.toFixed(2)} ${esc(g.unit)}</span>`
+            : `<span class="tag tag-warn mono">−${g.base_value.toFixed(2)} ${esc(g.unit)}</span>`;
+
+        const leavesHtml =
+          children.length > 0
+            ? children
+                .map((c) => {
+                  const pct = vdtSliders[c.id] || 0;
+                  return `
+                <div class="vdt-leaf">
+                  <div class="vdt-leaf-head">
+                    <span>${esc(c.label)}</span>
+                    <span class="mono" data-vdt-val="${esc(c.id)}">${c.base_value.toFixed(2)} ${esc(c.unit)}</span>
+                  </div>
+                  <div style="display:flex;gap:8px;align-items:center;">
+                    <input type="range" min="-40" max="40" step="1" value="${pct}" data-vdt-slider="${esc(c.id)}" style="flex:1;" />
+                    <span class="mono muted" style="min-width:44px;text-align:right;" data-vdt-pct="${esc(c.id)}">${pct >= 0 ? "+" : ""}${pct}%</span>
+                  </div>
+                </div>
+              `;
+                })
+                .join("")
+            : (() => {
+                const pct = vdtSliders[g.id] || 0;
+                return `
+                <div class="vdt-leaf">
+                  <div class="vdt-leaf-head">
+                    <span>What-If драйвер: ${esc(g.formula_hint || g.label)}</span>
+                    <span class="mono muted" data-vdt-pct="${esc(g.id)}">${pct >= 0 ? "+" : ""}${pct}%</span>
+                  </div>
+                  <input type="range" min="-40" max="40" step="1" value="${pct}" data-vdt-slider="${esc(g.id)}" style="width:100%;" />
+                </div>
+              `;
+              })();
+
+        return `
+          <div class="vdt-branch">
+            <div class="vdt-branch-head">
+              <div>
+                <div style="font-weight:700;font-size:13px;">${esc(g.label)}</div>
+                <div class="muted" style="font-size:11px;">${esc(g.formula_hint || "")}</div>
+              </div>
+              <div class="mono" data-vdt-grp="${esc(g.id)}">${signBadge}</div>
+            </div>
+            ${leavesHtml}
+          </div>
+        `;
+      })
+      .join("");
+
+    grid.querySelectorAll("input[data-vdt-slider]").forEach((inp) => {
+      inp.addEventListener("input", () => {
+        vdtSliders[inp.dataset.vdtSlider] = Number(inp.value) || 0;
+        recomputeDriverTreeLive();
+      });
+    });
+
+    recomputeDriverTreeLive();
+  }
+
+  async function loadDriverTree(resetSliders = false) {
+    try {
+      if (resetSliders) {
+        Object.keys(vdtSliders).forEach((k) => delete vdtSliders[k]);
+      }
+      currentDriverTree = await apiFetch("/api/executive/driver-tree");
+      renderDriverTree();
+    } catch {
+      /* optional on cold start */
+    }
+  }
+
+  // ---------- 7. Immutable Audit Trail ----------
+  async function loadAuditTrail() {
+    const tbody = byId("audit-trail-tbody");
+    if (!tbody) return;
+    try {
+      const rows = await apiFetch("/api/audit-trail?limit=30");
+      if (!rows || !rows.length) {
+        tbody.innerHTML =
+          '<tr><td colspan="5" class="muted">Журнал изменений пока пуст</td></tr>';
+        return;
+      }
+      tbody.innerHTML = rows
+        .map(
+          (r) => `
+          <tr>
+            <td class="mono muted">${esc((r.created_at || "").replace("T", " ").slice(0, 19))}</td>
+            <td><strong>${esc(r.actor)}</strong></td>
+            <td><span class="tag">${esc(r.action)}</span></td>
+            <td class="mono">${esc(r.entity_type)}:${esc(r.entity_id)} (${esc(r.field)})</td>
+            <td class="mono">${esc(r.old_value)} → <strong>${esc(r.new_value)}</strong></td>
+          </tr>
+        `,
+        )
+        .join("");
+    } catch {
+      /* ignore */
+    }
+  }
+
+  // ---------- 8. OptiFlow Governance Workflow & Breakback (Constructor) ----------
+  async function transitionWorkflow() {
+    if (!state.universalModel || !state.universalModel.id) {
+      return toast("Сначала выберите или сохраните модель в реестре", "err");
+    }
+    const targetStatus = byId("univ-wf-select")?.value;
+    if (!targetStatus) return;
+    try {
+      const updated = await apiFetch(
+        `/api/universal/models/${encodeURIComponent(state.universalModel.id)}/workflow`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ status: targetStatus }),
+        },
+      );
+      state.universalModel = updated;
+      if (typeof renderUniversalEditor === "function") renderUniversalEditor();
+      await loadAuditTrail();
+      toast(`Статус модели: ${updated.workflow_status}`);
+    } catch (err) {
+      toast(err.message, "err");
+    }
+  }
+
+  async function runTopDownBreakback() {
+    if (!state.universalModel) {
+      return toast("Откройте или выберите шаблон модели", "err");
+    }
+    const target = Number(byId("breakback-target")?.value);
+    if (!Number.isFinite(target)) {
+      return toast("Введите целевой итог (число)", "err");
+    }
+    const mode = byId("breakback-mode")?.value || "proportional";
+    const currentValues = {};
+    if (state.universalLastResult && state.universalLastResult.variables) {
+      for (const vr of state.universalLastResult.variables) {
+        currentValues[vr.id] = vr.value;
+      }
+    }
+
+    try {
+      const rep = await apiFetch("/api/universal/breakback", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          model: state.universalModel,
+          current_values: currentValues,
+          target_total: target,
+          mode,
+        }),
+      });
+      const wrap = byId("breakback-wrap");
+      const tbody = byId("breakback-tbody");
+      if (wrap) wrap.classList.remove("hidden");
+      if (tbody) {
+        tbody.innerHTML = (rep.allocations || [])
+          .map(
+            (a) => `
+            <tr>
+              <td><strong>${esc(a.name)}</strong> <span class="muted mono">${esc(a.id)}</span></td>
+              <td class="mono">${a.old_value} ${esc(a.unit)}</td>
+              <td class="mono"><strong>${a.new_value} ${esc(a.unit)}</strong></td>
+              <td class="mono">${a.delta >= 0 ? "+" : ""}${a.delta}</td>
+              <td>${a.clamped_by_bound ? '<span class="tag tag-warn">Ограничено границей</span>' : '<span class="tag tag-ok">OK</span>'}</td>
+            </tr>
+          `,
+          )
+          .join("");
+      }
+      toast(
+        `Breakback распределён: ${rep.achieved_total} из ${rep.requested_total} (остаток ${rep.residual})`,
+      );
+    } catch (err) {
+      toast(err.message, "err");
+    }
+  }
+
   function wireExtensions() {
+    byId("btn-cascade-matrix")?.addEventListener("click", runCascadeMatrix);
+    byId("btn-vdt-reload")?.addEventListener("click", () =>
+      loadDriverTree(true),
+    );
+    byId("btn-audit-refresh")?.addEventListener("click", loadAuditTrail);
+    byId("btn-univ-wf-set")?.addEventListener("click", transitionWorkflow);
+    byId("btn-breakback-run")?.addEventListener("click", runTopDownBreakback);
+    byId("btn-cockpit-refresh")?.addEventListener("click", () => {
+      loadDriverTree(false);
+      loadAuditTrail();
+    });
+    document
+      .querySelectorAll(
+        '.wb-tab[data-sheet="cockpit"], .menu-trigger[data-jump="cockpit"]',
+      )
+      .forEach((el) => {
+        el.addEventListener("click", () => {
+          loadDriverTree(false);
+          loadAuditTrail();
+        });
+      });
+
     byId("btn-toggle-ibp-links")?.addEventListener("click", async () => {
       const panel = byId("ibp-links-panel");
       panel.classList.toggle("hidden");
@@ -322,6 +642,8 @@
     });
 
     refreshAuthStatus();
+    loadDriverTree(false);
+    loadAuditTrail();
   }
 
   document.addEventListener("DOMContentLoaded", wireExtensions);

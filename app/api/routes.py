@@ -57,14 +57,24 @@ from app.universal.copilot import (
     build_executive_cockpit,
     build_model_from_prompt,
 )
+from app.universal.driver_tree import (
+    apply_top_down_breakback,
+    build_holding_driver_tree,
+    run_cascade_compare_matrix,
+)
 from app.universal.excel_io import (
     export_universal_model_xlsx,
     import_universal_model_xlsx,
 )
 from app.universal.models import (
+    AuditTrailEntry,
+    BreakbackRequest,
+    BreakbackResponse,
+    CascadeMatrixResponse,
     CopilotAnalyzeRequest,
     CopilotBuildRequest,
     CopilotMemoResponse,
+    DriverTreeResponse,
     ExecutiveCockpitResponse,
     IBPCascadeRequest,
     IBPCascadeResponse,
@@ -74,6 +84,7 @@ from app.universal.models import (
     UniversalModelSummary,
     UniversalScenarioRecord,
     UniversalSolveResult,
+    WorkflowTransitionRequest,
 )
 from app.universal.solver import list_universal_templates, solve_universal_model
 
@@ -910,8 +921,9 @@ async def save_universal_model_endpoint(
 ) -> dict[str, Any]:
     """Save (create or update) a universal business model and optionally solve immediately."""
     _, repo, _, _ = _deps(request)
+    actor = getattr(request.state, "actor_username", "planner@optiforge.local")
     res: UniversalSolveResult | None = solve_universal_model(model) if solve_now else None
-    saved = repo.save_universal_model(model, last_result=res)
+    saved = repo.save_universal_model(model, last_result=res, actor=actor)
     if res is not None and saved.id:
         res = res.model_copy(update={"model_id": saved.id})
         repo.save_universal_scenario(saved.id, res)
@@ -922,6 +934,7 @@ async def save_universal_model_endpoint(
         status="OK" if (res is None or res.status in {"OPTIMAL", "FEASIBLE"}) else "ERROR",
         duration_sec=res.runtime_sec if res else 0.01,
         rows_processed=len(saved.variables),
+        username=actor,
         summary=f"[{saved.domain_category}/{saved.version_tag}] переменных={len(saved.variables)}, правил={len(saved.constraints)}",
     )
     return {"model": saved, "result": res}
@@ -1028,6 +1041,50 @@ async def compare_saved_universal_scenarios(
     return compare_universal_scenarios(repo, model_id, scenario_a, scenario_b)
 
 
+@router.post("/universal/models/{model_id}/workflow")
+async def transition_model_workflow(
+    model_id: str,
+    req: WorkflowTransitionRequest,
+    request: Request,
+) -> UniversalModel:
+    """OptiFlow governance status transition: DRAFT -> IN_REVIEW -> APPROVED -> LOCKED."""
+    _, repo, _, _ = _deps(request)
+    actor = getattr(request.state, "actor_username", "planner@optiforge.local")
+    role = getattr(request.state, "actor_role", "director")
+    model, _ = repo.get_universal_model(model_id)
+    old_status = model.workflow_status
+
+    if (old_status == "LOCKED" or req.status in ("APPROVED", "LOCKED")) and role != "director":
+        raise HTTPException(
+            status_code=403,
+            detail="Утверждать и блокировать/разблокировать модели может только роль 'director'",
+        )
+
+    updated = model.model_copy(
+        update={
+            "workflow_status": req.status,
+            "locked_by": actor if req.status == "LOCKED" else None,
+        }
+    )
+    saved = repo.save_universal_model(updated, actor=actor, bypass_lock=True)
+    repo.record_audit(
+        entity_type="universal_model",
+        entity_id=model_id,
+        actor=actor,
+        action="WORKFLOW_STATUS",
+        field=saved.name,
+        old_value=old_status,
+        new_value=req.status,
+    )
+    return saved
+
+
+@router.post("/universal/breakback")
+async def universal_top_down_breakback(req: BreakbackRequest) -> BreakbackResponse:
+    """Anaplan/Optimacros Top-Down Breakback disaggregation respecting [lb, ub]."""
+    return apply_top_down_breakback(req)
+
+
 # --- Cross-Domain Enterprise IBP Cascade ---
 
 
@@ -1043,6 +1100,27 @@ async def update_ibp_links(links: list[IBPLinkRule], request: Request) -> list[I
     """Save customized cross-domain causal links for the Enterprise IBP Cascade."""
     _, repo, _, _ = _deps(request)
     return save_persisted_ibp_links(repo, links)
+
+
+@router.post("/ibp/cascade/compare-matrix")
+async def ibp_cascade_compare_matrix(request: Request) -> CascadeMatrixResponse:
+    """Kinaxis-style parallel 3-scenario evaluation (0.75x Stress vs 1.0x Base vs 1.25x Upside)."""
+    _, repo, _, _ = _deps(request)
+    return run_cascade_compare_matrix(repo)
+
+
+@router.get("/executive/driver-tree")
+async def get_executive_driver_tree(request: Request) -> DriverTreeResponse:
+    """Return consolidated Value Driver Tree linking operational drivers to holding EBITDA."""
+    _, repo, _, _ = _deps(request)
+    return build_holding_driver_tree(repo)
+
+
+@router.get("/audit-trail")
+async def get_governance_audit_trail(request: Request, limit: int = 50) -> list[AuditTrailEntry]:
+    """Return immutable cell & workflow governance audit history."""
+    _, repo, _, _ = _deps(request)
+    return repo.list_audit_trail(limit=max(1, min(limit, 200)))
 
 
 # --- RBAC Authentication & Users ---
