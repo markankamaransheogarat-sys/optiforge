@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+import secrets
+from dataclasses import dataclass, field
 from pathlib import Path
 
 
@@ -21,6 +22,10 @@ class Settings:
     max_workers: int = int(os.getenv("OPTIFORGE_MAX_WORKERS", str(min(4, os.cpu_count() or 2))))
     max_upload_bytes: int = 10 * 1024 * 1024  # 10 MB
     api_token: str = os.getenv("OPTIFORGE_API_TOKEN", "")
+    require_auth: bool = os.getenv("OPTIFORGE_REQUIRE_AUTH", "0") == "1"
+    session_secret: str = field(
+        default_factory=lambda: os.getenv("OPTIFORGE_SESSION_SECRET", secrets.token_hex(24))
+    )
     allow_private_urls: bool = os.getenv("OPTIFORGE_ALLOW_PRIVATE_URLS", "0") == "1"
     allowed_sqlite_dir: Path | None = (
         Path(os.environ["OPTIFORGE_ALLOWED_SQLITE_DIR"])

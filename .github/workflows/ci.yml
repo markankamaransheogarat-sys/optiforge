@@ -18,7 +18,10 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt pytest pytest-asyncio httpx ruff
-      - name: Ruff lint
-        run: ruff check app tests
+      - name: Ruff lint & JS check
+        run: |
+          ruff check app tests
+          node --check app/static/app.js
+          node --check app/static/cockpit.js
       - name: Pytest suite
         run: pytest -v

@@ -117,7 +117,20 @@
         </div>
       </div>
 
-      <div class="sysbar-right">
+      <div
+        class="sysbar-right"
+        style="display: flex; gap: 8px; align-items: center"
+      >
+        <span class="sys-badge mono" id="auth-role-badge"
+          >Роль: Гость/Лок.</span
+        >
+        <button
+          id="btn-auth-open"
+          class="btn btn-outline small"
+          style="background: #3b4252; color: #f8fafc; border-color: #64748b"
+        >
+          👤 Доступ / RBAC
+        </button>
         <span class="sys-badge mono" id="sys-version-pill"
           >EPM/APS v2.0 • OLAP + OLTP</span
         >
@@ -400,10 +413,48 @@
                 <option value="1.15">1.15x (Рост +15%)</option>
                 <option value="1.35">1.35x (Агрессивный рост +35%)</option>
               </select>
+              <button id="btn-toggle-ibp-links" class="btn btn-outline small">
+                ⚙ Настроить связи графа
+              </button>
               <button id="btn-run-cascade" class="btn btn-primary small">
                 ▶ Запустить сквозной пересчёт компании
               </button>
             </div>
+          </div>
+          <div
+            id="ibp-links-panel"
+            class="hidden"
+            style="
+              margin-bottom: 12px;
+              padding: 10px;
+              background: var(--surface-alt);
+              border: 1px solid var(--border);
+              border-radius: 5px;
+            "
+          >
+            <div
+              style="
+                display: flex;
+                justify-content: space-between;
+                align-items: center;
+                margin-bottom: 6px;
+              "
+            >
+              <strong>Редактор межмодельных связей IBP-каскада</strong>
+              <div style="display: flex; gap: 6px">
+                <button id="btn-ibp-add-link" class="btn btn-outline small">
+                  + Добавить связь
+                </button>
+                <button id="btn-ibp-save-links" class="btn btn-charcoal small">
+                  💾 Сохранить связи в БД
+                </button>
+              </div>
+            </div>
+            <div
+              id="ibp-links-table-wrap"
+              class="table-wrap"
+              style="max-height: 200px"
+            ></div>
           </div>
           <div id="cascade-result-box" class="hidden">
             <div
@@ -947,6 +998,74 @@
                 </table>
               </div>
             </div>
+
+            <div
+              style="
+                margin-top: 14px;
+                padding-top: 10px;
+                border-top: 1px solid var(--border);
+              "
+            >
+              <div
+                style="
+                  display: flex;
+                  justify-content: space-between;
+                  align-items: center;
+                  gap: 8px;
+                  flex-wrap: wrap;
+                  margin-bottom: 8px;
+                "
+              >
+                <strong
+                  >∑ Пользовательские формулы OLAP (Безопасный
+                  AST-расчёт)</strong
+                >
+                <div
+                  style="
+                    display: flex;
+                    gap: 6px;
+                    flex-wrap: wrap;
+                    align-items: center;
+                  "
+                >
+                  <input
+                    id="olap-formula-name"
+                    class="ctrl-input small"
+                    type="text"
+                    placeholder="Название (напр. Потери_склада)"
+                    style="width: 180px"
+                  />
+                  <input
+                    id="olap-formula-expr"
+                    class="ctrl-input small mono"
+                    type="text"
+                    placeholder="holding_cost + spoilage_cost + stockout_penalty"
+                    style="width: 300px"
+                  />
+                  <button
+                    id="btn-olap-add-formula"
+                    class="btn btn-charcoal small"
+                  >
+                    + Рассчитать и сохранить
+                  </button>
+                </div>
+              </div>
+              <div class="table-wrap" style="max-height: 170px">
+                <table class="grid-table">
+                  <thead>
+                    <tr>
+                      <th>Метрика</th>
+                      <th>Формула (по полям KPIBreakdown)</th>
+                      <th>Версия А</th>
+                      <th>Версия Б</th>
+                      <th>Δ</th>
+                      <th></th>
+                    </tr>
+                  </thead>
+                  <tbody id="olap-formulas-tbody"></tbody>
+                </table>
+              </div>
+            </div>
           </div>
         </div>
       </section>
@@ -962,7 +1081,17 @@
                 рамка = срыв срока • Наведите на блок для полной диагностики
               </p>
             </div>
-            <div style="display: flex; gap: 10px; align-items: center">
+            <div
+              style="
+                display: flex;
+                gap: 10px;
+                align-items: center;
+                flex-wrap: wrap;
+              "
+            >
+              <button id="btn-run-montecarlo" class="btn btn-charcoal small">
+                🎲 Стресс-тест Монте-Карло (P95)
+              </button>
               <select id="gantt-family-filter" class="ctrl-select small">
                 <option value="ALL">Все семейства</option>
               </select>
@@ -977,6 +1106,11 @@
               />
             </div>
           </div>
+          <div
+            id="montecarlo-box"
+            class="ai-brief-box hidden"
+            style="margin-bottom: 10px"
+          ></div>
           <div id="gantt-legend" class="gantt-legend"></div>
           <div id="gantt-viewport" class="gantt-viewport">
             <div class="empty-msg">
@@ -1669,9 +1803,94 @@ SELECT id, sku, family, base_duration_min, due_min, priority_weight, allowed_mac
       </div>
     </div>
 
+    <!-- Модалка RBAC Авторизации и API-токена -->
+    <div id="auth-modal" class="modal-backdrop hidden">
+      <div class="modal-card">
+        <div class="card-head">
+          <div>
+            <h3>Доступ и Ролевая модель (RBAC)</h3>
+            <p class="card-sub">
+              Войдите под пользователем (director / analyst / viewer) или
+              укажите Bearer API-токен сервера.
+            </p>
+          </div>
+          <button id="btn-close-auth" class="btn btn-outline small">
+            Закрыть
+          </button>
+        </div>
+        <div class="mapper-grid-3" style="margin-bottom: 10px">
+          <div class="ctrl-grp">
+            <label for="auth-username">Логин</label>
+            <input
+              id="auth-username"
+              class="ctrl-input small"
+              type="text"
+              placeholder="director"
+            />
+          </div>
+          <div class="ctrl-grp">
+            <label for="auth-password">Пароль</label>
+            <input
+              id="auth-password"
+              class="ctrl-input small"
+              type="password"
+              placeholder="••••••"
+            />
+          </div>
+          <div class="ctrl-grp">
+            <label for="auth-role-select">Роль (для создания)</label>
+            <select id="auth-role-select" class="ctrl-select small">
+              <option value="director">director (Полный доступ)</option>
+              <option value="analyst" selected>
+                analyst (Модели и расчёты)
+              </option>
+              <option value="viewer">viewer (Только просмотр)</option>
+            </select>
+          </div>
+        </div>
+        <div
+          style="display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px"
+        >
+          <button id="btn-auth-login" class="btn btn-primary small">
+            Войти
+          </button>
+          <button id="btn-auth-bootstrap" class="btn btn-charcoal small">
+            Зарегистрировать первого Директора
+          </button>
+          <button id="btn-auth-create-user" class="btn btn-outline small">
+            Создать пользователя
+          </button>
+          <button id="btn-auth-logout" class="btn btn-outline small">
+            Выйти
+          </button>
+        </div>
+        <div
+          class="ctrl-grp"
+          style="border-top: 1px solid var(--border); padding-top: 10px"
+        >
+          <label for="auth-raw-token"
+            >Или статический Bearer API-токен (OPTIFORGE_API_TOKEN)</label
+          >
+          <div style="display: flex; gap: 6px">
+            <input
+              id="auth-raw-token"
+              class="ctrl-input small mono"
+              style="flex: 1"
+              type="password"
+              placeholder="Bearer токен..."
+            />
+            <button id="btn-auth-save-token" class="btn btn-outline small">
+              Применить токен
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+
     <div id="gantt-tooltip" class="tooltip hidden"></div>
     <div id="toast-container" class="toast-container"></div>
 
-    <script type="module" src="/static/app.js"></script>
+    <script src="/static/app.js" defer></script>
+    <script src="/static/cockpit.js" defer></script>
   </body>
 </html>

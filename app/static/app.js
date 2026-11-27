@@ -172,7 +172,12 @@ function familyColorMap(operations) {
 }
 
 async function apiFetch(url, options = {}) {
-  const res = await fetch(url, options);
+  const token = localStorage.getItem("optiforge_api_token") || "";
+  const mergedHeaders = { ...(options.headers || {}) };
+  if (token && !mergedHeaders.Authorization) {
+    mergedHeaders.Authorization = `Bearer ${token}`;
+  }
+  const res = await fetch(url, { ...options, headers: mergedHeaders });
   if (!res.ok) {
     let errText = `HTTP ${res.status}`;
     try {
@@ -330,6 +335,9 @@ async function loadMultiCube(runId = null, compareRunId = null) {
   renderMaterialLedger(mc.material_balance || []);
   populateVersionSelectors(mc.dimensions?.DIM_VERSIONS?.items || []);
   renderVersionDelta(mc.version_delta);
+  if (typeof window.renderOlapFormulas === "function") {
+    window.renderOlapFormulas(mc.calculated_metrics || []);
+  }
 }
 
 function renderFlowchart(fc) {
@@ -361,7 +369,7 @@ function renderFlowchart(fc) {
       <div class="flow-node">
         <strong>${esc(st.label)}</strong>
         <div class="mono muted">Операций: ${st.job_count}</div>
-        <div class="mono muted" style="white-space:normal;">Линии: ${st.machines.slice(0, 4).join(", ")}${st.machines.length > 4 ? ` +${st.machines.length - 4}` : ""}</div>
+        <div class="mono muted" style="white-space:normal;">Линии: ${st.machines.slice(0, 4).map(esc).join(", ")}${st.machines.length > 4 ? ` +${st.machines.length - 4}` : ""}</div>
         <div>${lateBadge}</div>
       </div>
     `);
@@ -602,7 +610,7 @@ function renderGantt(res) {
     Object.entries(fMap)
       .map(
         ([fam, col]) =>
-          `<span class="legend-item"><span class="legend-swatch" style="background:${col}"></span>${fam}</span>`,
+          `<span class="legend-item"><span class="legend-swatch" style="background:${col}"></span>${esc(fam)}</span>`,
       )
       .join("") +
     `<span class="legend-item"><span class="legend-swatch" style="background:#f59e0b"></span>Переналадка / Мойка</span>` +
@@ -770,7 +778,7 @@ function renderOperationsTable(res) {
         ? `<span class="tag tag-err">${esc(op.bottleneck_reason)}</span>`
         : `<span class="tag tag-ok">${esc(op.bottleneck_reason)}</span>`;
     tr.innerHTML = `
-      <td class="mono">${op.machine_id}</td>
+      <td class="mono">${esc(op.machine_id)}</td>
       <td class="mono">${op.position + 1}</td>
       <td class="mono"><strong>${esc(op.job_id)}</strong></td>
       <td>${esc(op.sku)}</td>
@@ -2341,9 +2349,12 @@ async function compareUniversalScenarios() {
 async function exportUniversalXlsx() {
   syncUniversalModelFromInputs();
   try {
+    const token = localStorage.getItem("optiforge_api_token") || "";
+    const hdrs = { "Content-Type": "application/json" };
+    if (token) hdrs.Authorization = `Bearer ${token}`;
     const res = await fetch("/api/universal/export-xlsx", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: hdrs,
       body: JSON.stringify(state.universalModel),
     });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);

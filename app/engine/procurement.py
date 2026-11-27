@@ -30,12 +30,15 @@ def solve_optimal_procurement(
         if not sups:
             continue
 
-        # Aggregate demand into discrete time points
+        # Aggregate demand into discrete time points (supports legacy single material & multi-item BOM)
         demand_by_t: dict[float, float] = {}
         for op in operations:
+            t_key = round(op.start_min, 2)
             if op.material_id == mat.id and op.material_qty > 0:
-                t_key = round(op.start_min, 2)
                 demand_by_t[t_key] = demand_by_t.get(t_key, 0.0) + op.material_qty
+            for req in op.bom_items:
+                if req.material_id == mat.id and req.qty > 0:
+                    demand_by_t[t_key] = demand_by_t.get(t_key, 0.0) + req.qty
 
         if not demand_by_t:
             continue

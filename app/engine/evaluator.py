@@ -58,6 +58,31 @@ class SolutionEval:
     machine_evals: tuple[MachineEval, ...]
 
 
+def _resolve_blackout_windows(
+    setup_start: float,
+    setup_dur: float,
+    proc_dur: float,
+    release_min: float,
+    blackouts: tuple[tuple[float, float], ...],
+) -> tuple[float, float]:
+    """Place setup and production so neither overlaps any sorted shift/PM blackout window."""
+    proc_start = max(setup_start + setup_dur, release_min)
+    actual_setup_start = proc_start - setup_dur
+    if not blackouts:
+        return actual_setup_start, proc_start
+
+    for w_start, w_end in blackouts:
+        if w_end <= actual_setup_start:
+            continue
+        proc_end = proc_start + proc_dur
+        if proc_end <= w_start:
+            break  # Sorted windows; no further intersections possible
+        deferred_setup = max(actual_setup_start, w_end)
+        proc_start = max(deferred_setup + setup_dur, release_min)
+        actual_setup_start = proc_start - setup_dur
+    return actual_setup_start, proc_start
+
+
 def _resolve_maintenance_window(
     setup_start: float,
     setup_dur: float,
@@ -66,25 +91,9 @@ def _resolve_maintenance_window(
     maint_start: float,
     maint_end: float,
 ) -> tuple[float, float]:
-    """Place setup and production so neither overlaps [maint_start, maint_end).
-
-    Returns (actual_setup_start, actual_proc_start).
-    """
-    proc_start = max(setup_start + setup_dur, release_min)
-    actual_setup_start = proc_start - setup_dur
-    if maint_start < 0.0:
-        return actual_setup_start, proc_start
-
-    proc_end = proc_start + proc_dur
-    # If the combined [setup, end) block intersects the maintenance blackout,
-    # defer setup/processing past maintenance_end.
-    if actual_setup_start < maint_end and proc_end > maint_start:
-        # Case 1: setup fits before maintenance? No, if proc_end > maint_start,
-        # pushing proc_start to maint_end (or setup_start to maint_end) avoids split ops.
-        deferred_setup = max(actual_setup_start, maint_end)
-        proc_start = max(deferred_setup + setup_dur, release_min)
-        actual_setup_start = proc_start - setup_dur
-    return actual_setup_start, proc_start
+    """Backward-compatible single-window maintenance resolver."""
+    windows = ((maint_start, maint_end),) if maint_start >= 0.0 else ()
+    return _resolve_blackout_windows(setup_start, setup_dur, proc_dur, release_min, windows)
 
 
 def evaluate_machine_sequence(
@@ -98,8 +107,7 @@ def evaluate_machine_sequence(
     hourly_cost = problem.mach_hourly_cost[machine_idx]
     ot_thresh = problem.mach_overtime_thresh[machine_idx]
     ot_cost_hr = problem.mach_overtime_cost_hr[machine_idx]
-    maint_s = problem.mach_maint_start[machine_idx]
-    maint_e = problem.mach_maint_end[machine_idx]
+    blackouts = problem.mach_blackouts[machine_idx]
 
     w = problem.weights
     setup_min_mat = problem.setup_min
@@ -142,8 +150,8 @@ def evaluate_machine_sequence(
         s_min = setup_min_mat[prev_fam][fam]
         s_cost = setup_cost_mat[prev_fam][fam] * w.setup_multiplier
 
-        setup_start, proc_start = _resolve_maintenance_window(
-            cur_t, s_min, proc_dur, job_rel[j_idx], maint_s, maint_e
+        setup_start, proc_start = _resolve_blackout_windows(
+            cur_t, s_min, proc_dur, job_rel[j_idx], blackouts
         )
         end_t = proc_start + proc_dur
 
@@ -222,13 +230,12 @@ def _evaluate_material_logistics(
             if m_idx >= 0 and order.quantity > 0.0:
                 events.append((order.delivery_min, m_idx, order.quantity))
 
-    j_mat = problem.job_material_idx
-    j_qty = problem.job_material_qty
+    j_bom = problem.job_bom
     for me in machine_evals:
         for j_idx, start_min, _, _ in me.job_timings:
-            m_idx = j_mat[j_idx]
-            if m_idx >= 0 and j_qty[j_idx] > 0.0:
-                events.append((start_min, m_idx, -j_qty[j_idx]))
+            for m_idx, qty in j_bom[j_idx]:
+                if qty > 0.0:
+                    events.append((start_min, m_idx, -qty))
 
     if not has_advanced:
         if not events:
@@ -406,13 +413,12 @@ def _evaluate_with_precedence(
             if job_end[p_idx] > ready_t:
                 ready_t = job_end[p_idx]
 
-        _, proc_start = _resolve_maintenance_window(
+        _, proc_start = _resolve_blackout_windows(
             cur_t,
             s_min,
             proc_dur,
             ready_t,
-            problem.mach_maint_start[m_idx],
-            problem.mach_maint_end[m_idx],
+            problem.mach_blackouts[m_idx],
         )
         end_t = proc_start + proc_dur
         tard_min = max(0.0, end_t - problem.job_due[j_idx])
@@ -618,8 +624,7 @@ def build_detailed_schedule(
         hourly_cost = problem.mach_hourly_cost[m_idx]
         ot_thresh = problem.mach_overtime_thresh[m_idx]
         ot_cost_hr = problem.mach_overtime_cost_hr[m_idx]
-        maint_s = problem.mach_maint_start[m_idx]
-        maint_e = problem.mach_maint_end[m_idx]
+        blackouts = problem.mach_blackouts[m_idx]
 
         for pos, j_idx in enumerate(seq):
             job = ds_jobs[j_idx]
@@ -633,8 +638,8 @@ def build_detailed_schedule(
                 end_t = me.job_timings[pos][2]
                 setup_start = proc_start - s_min
             else:
-                setup_start, proc_start = _resolve_maintenance_window(
-                    cur_t, s_min, proc_dur, job.release_min, maint_s, maint_e
+                setup_start, proc_start = _resolve_blackout_windows(
+                    cur_t, s_min, proc_dur, job.release_min, blackouts
                 )
                 end_t = proc_start + proc_dur
 
@@ -695,6 +700,7 @@ def build_detailed_schedule(
                     predecessor_ids=list(job.predecessor_ids),
                     material_id=job.material_id,
                     material_qty=job.material_qty,
+                    bom_items=list(job.bom_items),
                     neural_risk=round(risks.get(job.id, 0.0), 4),
                     wait_predecessor_min=round(wait_pred, 2),
                     wait_release_min=round(wait_rel, 2),

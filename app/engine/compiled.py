@@ -39,6 +39,7 @@ class CompiledProblem:
     mach_init_family_idx: tuple[int, ...]
     mach_maint_start: tuple[float, ...]  # -1.0 if none
     mach_maint_end: tuple[float, ...]  # -1.0 if none
+    mach_blackouts: tuple[tuple[tuple[float, float], ...], ...]
 
     # Job attributes (length = num_jobs)
     job_family_idx: tuple[int, ...]
@@ -51,6 +52,7 @@ class CompiledProblem:
     job_proc_time: tuple[tuple[float, ...], ...]  # [j][m], -1.0 if disallowed
     job_material_idx: tuple[int, ...]  # -1 if none
     job_material_qty: tuple[float, ...]
+    job_bom: tuple[tuple[tuple[int, float], ...], ...]
     job_predecessors: tuple[tuple[int, ...], ...]
     job_successors: tuple[tuple[int, ...], ...]
     has_precedence: bool
@@ -136,6 +138,7 @@ def compile_problem(dataset: ProblemDataset) -> CompiledProblem:
     job_proc_time: list[tuple[float, ...]] = []
     job_material_idx: list[int] = []
     job_material_qty: list[float] = []
+    job_bom: list[tuple[tuple[int, float], ...]] = []
     job_family_idx: list[int] = []
 
     for j in dataset.jobs:
@@ -167,16 +170,35 @@ def compile_problem(dataset: ProblemDataset) -> CompiledProblem:
         job_allowed_mask.append(mask)
         job_proc_time.append(proc_row)
 
+        bom_acc: dict[int, float] = {}
         if j.material_id:
             if j.material_id not in material_id_to_idx:
                 raise DatasetValidationError(
                     f"Job '{j.id}' references unknown material '{j.material_id}'"
                 )
-            job_material_idx.append(material_id_to_idx[j.material_id])
+            midx = material_id_to_idx[j.material_id]
+            job_material_idx.append(midx)
             job_material_qty.append(j.material_qty)
+            if j.material_qty > 0:
+                bom_acc[midx] = bom_acc.get(midx, 0.0) + j.material_qty
         else:
             job_material_idx.append(-1)
             job_material_qty.append(0.0)
+
+        for req_item in j.bom_items:
+            if req_item.material_id not in material_id_to_idx:
+                raise DatasetValidationError(
+                    f"Job '{j.id}' BOM references unknown material '{req_item.material_id}'"
+                )
+            midx = material_id_to_idx[req_item.material_id]
+            bom_acc[midx] = bom_acc.get(midx, 0.0) + req_item.qty
+
+        if not j.material_id and bom_acc:
+            first_idx, first_q = next(iter(bom_acc.items()))
+            job_material_idx[-1] = first_idx
+            job_material_qty[-1] = first_q
+
+        job_bom.append(tuple(bom_acc.items()))
 
     family_names = tuple(name for name, _ in sorted(family_to_idx.items(), key=lambda kv: kv[1]))
 
@@ -222,6 +244,16 @@ def compile_problem(dataset: ProblemDataset) -> CompiledProblem:
                 f"Supplier '{sup.id}' references unknown material '{sup.material_id}'"
             )
 
+    mach_blackouts_mut: list[tuple[tuple[float, float], ...]] = []
+    for m in dataset.machines:
+        wins: list[tuple[float, float]] = []
+        if m.maintenance_start_min is not None and m.maintenance_end_min is not None:
+            wins.append((m.maintenance_start_min, m.maintenance_end_min))
+        for bw in m.blackout_windows:
+            wins.append((bw.start_min, bw.end_min))
+        wins.sort(key=lambda w: (w[0], w[1]))
+        mach_blackouts_mut.append(tuple(wins))
+
     return CompiledProblem(
         num_machines=num_machines,
         num_jobs=num_jobs,
@@ -248,6 +280,7 @@ def compile_problem(dataset: ProblemDataset) -> CompiledProblem:
             m.maintenance_end_min if m.maintenance_end_min is not None else -1.0
             for m in dataset.machines
         ),
+        mach_blackouts=tuple(mach_blackouts_mut),
         job_family_idx=tuple(job_family_idx),
         job_base_dur=tuple(j.base_duration_min for j in dataset.jobs),
         job_release=tuple(j.release_min for j in dataset.jobs),
@@ -258,6 +291,7 @@ def compile_problem(dataset: ProblemDataset) -> CompiledProblem:
         job_proc_time=tuple(job_proc_time),
         job_material_idx=tuple(job_material_idx),
         job_material_qty=tuple(job_material_qty),
+        job_bom=tuple(job_bom),
         job_predecessors=tuple(tuple(p) for p in preds_mut),
         job_successors=tuple(tuple(s) for s in succs_mut),
         has_precedence=has_precedence,

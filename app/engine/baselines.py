@@ -7,7 +7,7 @@ import math
 
 from app.domain.models import SolverMethod
 from app.engine.compiled import CompiledProblem
-from app.engine.evaluator import _resolve_maintenance_window, evaluate_machine_sequence
+from app.engine.evaluator import _resolve_blackout_windows, evaluate_machine_sequence
 
 
 def _assign_in_order(
@@ -51,13 +51,12 @@ def _assign_in_order(
             proc_dur = problem.job_proc_time[j_idx][m_idx]
             s_min = problem.setup_min[mach_prev_fam[m_idx]][fam]
             s_cost = problem.setup_cost[mach_prev_fam[m_idx]][fam] * w.setup_multiplier
-            _, proc_start = _resolve_maintenance_window(
+            _, proc_start = _resolve_blackout_windows(
                 mach_cur_t[m_idx],
                 s_min,
                 proc_dur,
                 rel,
-                problem.mach_maint_start[m_idx],
-                problem.mach_maint_end[m_idx],
+                problem.mach_blackouts[m_idx],
             )
             end_t = proc_start + proc_dur
             tard = max(0.0, end_t - due)
@@ -133,13 +132,12 @@ def _solve_atcs(problem: CompiledProblem) -> list[list[int]]:
                     if job_end_t[p_idx] > rel:
                         rel = job_end_t[p_idx]
 
-                _, proc_start = _resolve_maintenance_window(
+                _, proc_start = _resolve_blackout_windows(
                     cur_t,
                     s_min,
                     proc_dur,
                     rel,
-                    problem.mach_maint_start[m_idx],
-                    problem.mach_maint_end[m_idx],
+                    problem.mach_blackouts[m_idx],
                 )
                 slack = max(0.0, problem.job_due[j_idx] - proc_dur - proc_start)
                 wt = max(problem.job_weight[j_idx], 1.0)
@@ -196,13 +194,12 @@ def _solve_min_setup_greedy(problem: CompiledProblem) -> list[list[int]]:
                     if job_end_t[p_idx] > rel:
                         rel = job_end_t[p_idx]
 
-                _, proc_start = _resolve_maintenance_window(
+                _, proc_start = _resolve_blackout_windows(
                     cur_t,
                     s_min,
                     proc_dur,
                     rel,
-                    problem.mach_maint_start[m_idx],
-                    problem.mach_maint_end[m_idx],
+                    problem.mach_blackouts[m_idx],
                 )
                 end_t = proc_start + proc_dur
                 slack = problem.job_due[j_idx] - end_t

@@ -153,25 +153,30 @@ def validate_schedule(
                     )
                 )
 
+            windows_to_check: list[tuple[float, float]] = []
             if (
                 machine.maintenance_start_min is not None
                 and machine.maintenance_end_min is not None
-                and op.setup_start_min < machine.maintenance_end_min - 1e-4
-                and op.end_min > machine.maintenance_start_min + 1e-4
             ):
-                issues.append(
-                    ValidationIssue(
-                        severity="error",
-                        constraint="maintenance_window",
-                        message=(
-                            f"Job '{op.job_id}' [{op.setup_start_min:.1f}, {op.end_min:.1f}] "
-                            f"overlaps maintenance [{machine.maintenance_start_min:.1f}, "
-                            f"{machine.maintenance_end_min:.1f}] on '{m_id}'"
-                        ),
-                        job_id=op.job_id,
-                        machine_id=m_id,
-                    )
+                windows_to_check.append(
+                    (machine.maintenance_start_min, machine.maintenance_end_min)
                 )
+            for bw in machine.blackout_windows:
+                windows_to_check.append((bw.start_min, bw.end_min))
+            for w_s, w_e in windows_to_check:
+                if op.setup_start_min < w_e - 1e-4 and op.end_min > w_s + 1e-4:
+                    issues.append(
+                        ValidationIssue(
+                            severity="error",
+                            constraint="maintenance_window",
+                            message=(
+                                f"Job '{op.job_id}' [{op.setup_start_min:.1f}, {op.end_min:.1f}] "
+                                f"overlaps maintenance/shift blackout [{w_s:.1f}, {w_e:.1f}] on '{m_id}'"
+                            ),
+                            job_id=op.job_id,
+                            machine_id=m_id,
+                        )
+                    )
 
             prev_end = op.end_min
             prev_fam = job_fam
@@ -210,6 +215,9 @@ def validate_schedule(
         for op in operations:
             if op.material_id and op.material_qty > 0:
                 by_mat_events[op.material_id].append((op.start_min, -op.material_qty, op.job_id))
+            for item in op.bom_items:
+                if item.qty > 0:
+                    by_mat_events[item.material_id].append((op.start_min, -item.qty, op.job_id))
 
         for mat_id, mat in material_map.items():
             shelf = (

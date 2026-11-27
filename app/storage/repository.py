@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
+import secrets
 import sqlite3
 import uuid
 from collections.abc import Iterator
@@ -125,6 +128,21 @@ class OptiForgeRepository:
 
                 CREATE INDEX IF NOT EXISTS idx_univ_scenarios_model
                 ON universal_scenarios(model_id, created_at DESC);
+
+                CREATE TABLE IF NOT EXISTS kv_settings (
+                    key TEXT PRIMARY KEY,
+                    value_json TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS users (
+                    username TEXT PRIMARY KEY,
+                    role TEXT NOT NULL DEFAULT 'analyst',
+                    display_name TEXT NOT NULL DEFAULT '',
+                    password_hash TEXT NOT NULL,
+                    salt TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
                 """
             )
 
@@ -556,3 +574,92 @@ class OptiForgeRepository:
         if row is None:
             raise ResourceNotFoundError(f"Сценарий '{scenario_id}' не найден")
         return UniversalSolveResult.model_validate_json(row["result_json"])
+
+    # ---------- Settings KV & Users (RBAC) ----------
+
+    def save_kv(self, key: str, value: object) -> None:
+        """Persist arbitrary JSON-serializable setting (IBP links, OLAP formulas)."""
+        now = datetime.now(UTC).isoformat()
+        with self._conn() as conn:
+            conn.execute(
+                """
+                INSERT INTO kv_settings (key, value_json, updated_at)
+                VALUES (?, ?, ?)
+                ON CONFLICT(key) DO UPDATE SET
+                    value_json=excluded.value_json,
+                    updated_at=excluded.updated_at
+                """,
+                (key, json.dumps(value, ensure_ascii=False), now),
+            )
+
+    def get_kv(self, key: str) -> object | None:
+        """Retrieve stored JSON setting or None."""
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT value_json FROM kv_settings WHERE key = ?", (key,)
+            ).fetchone()
+        return json.loads(row["value_json"]) if row else None
+
+    @staticmethod
+    def _hash_password(password: str, salt: str) -> str:
+        dk = hashlib.scrypt(password.encode("utf-8"), salt=salt.encode("utf-8"), n=16384, r=8, p=1)
+        return dk.hex()
+
+    def upsert_user(
+        self,
+        username: str,
+        password: str,
+        role: str = "analyst",
+        display_name: str = "",
+    ) -> dict[str, str]:
+        """Create or update an RBAC user with scrypt-hashed password."""
+        clean_user = username.strip().lower()
+        clean_role = role if role in ("director", "analyst", "viewer") else "analyst"
+        salt = secrets.token_hex(16)
+        pw_hash = self._hash_password(password, salt)
+        now = datetime.now(UTC).isoformat()
+        with self._conn() as conn:
+            conn.execute(
+                """
+                INSERT INTO users (username, role, display_name, password_hash, salt, created_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(username) DO UPDATE SET
+                    role=excluded.role,
+                    display_name=excluded.display_name,
+                    password_hash=excluded.password_hash,
+                    salt=excluded.salt
+                """,
+                (clean_user, clean_role, display_name or clean_user, pw_hash, salt, now),
+            )
+        return {
+            "username": clean_user,
+            "role": clean_role,
+            "display_name": display_name or clean_user,
+        }
+
+    def verify_user(self, username: str, password: str) -> dict[str, str] | None:
+        """Verify user credentials and return public profile if valid."""
+        clean_user = username.strip().lower()
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT username, role, display_name, password_hash, salt FROM users WHERE username = ?",
+                (clean_user,),
+            ).fetchone()
+        if row is None:
+            return None
+        cand_hash = self._hash_password(password, row["salt"])
+        if not hmac.compare_digest(cand_hash, row["password_hash"]):
+            return None
+        return {
+            "username": row["username"],
+            "role": row["role"],
+            "display_name": row["display_name"],
+        }
+
+    def list_users(self) -> list[dict[str, str]]:
+        """List non-sensitive user metadata."""
+        with self._conn() as conn:
+            rows = conn.execute(
+                "SELECT username, role, display_name, created_at FROM users ORDER BY created_at ASC"
+            ).fetchall()
+        return [dict(r) for r in rows]

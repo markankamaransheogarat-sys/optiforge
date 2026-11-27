@@ -20,6 +20,27 @@ class SolverMethod(StrEnum):
     NEURO_ALNS = "neuro_alns"
 
 
+class BlackoutWindow(BaseModel):
+    """Non-working shift break, holiday, or scheduled PM window on a machine."""
+
+    start_min: float = Field(..., ge=0.0)
+    end_min: float = Field(..., gt=0.0)
+    reason: str = Field(default="Сменный перерыв / ППР", max_length=100)
+
+    @model_validator(mode="after")
+    def _validate_range(self) -> BlackoutWindow:
+        if self.end_min <= self.start_min:
+            raise ValueError("BlackoutWindow end_min must be greater than start_min")
+        return self
+
+
+class MaterialRequirement(BaseModel):
+    """Single BOM component requirement for a production order."""
+
+    material_id: str = Field(..., min_length=1, max_length=64)
+    qty: float = Field(..., gt=0.0)
+
+
 class MachineSpec(BaseModel):
     """Production line / machine specification."""
 
@@ -33,6 +54,7 @@ class MachineSpec(BaseModel):
     initial_family: str = Field(default="IDLE", max_length=64)
     maintenance_start_min: float | None = Field(default=None, ge=0.0)
     maintenance_end_min: float | None = Field(default=None, ge=0.0)
+    blackout_windows: list[BlackoutWindow] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def _validate_maintenance(self) -> MachineSpec:
@@ -64,6 +86,7 @@ class JobSpec(BaseModel):
     predecessor_ids: list[str] = Field(default_factory=list)
     material_id: str | None = Field(default=None, max_length=64)
     material_qty: float = Field(default=0.0, ge=0.0)
+    bom_items: list[MaterialRequirement] = Field(default_factory=list)
 
 
 class SetupRule(BaseModel):
@@ -185,6 +208,7 @@ class ScheduledOperation(BaseModel):
     predecessor_ids: list[str] = Field(default_factory=list)
     material_id: str | None = None
     material_qty: float = 0.0
+    bom_items: list[MaterialRequirement] = Field(default_factory=list)
     neural_risk: float = 0.0
     wait_predecessor_min: float = 0.0
     wait_release_min: float = 0.0
@@ -331,3 +355,20 @@ class OptimizationResult(BaseModel):
     procurement_plan: list[ProcurementOrder] = Field(default_factory=list)
     validation: ValidationReport
     created_at: str
+
+
+class MonteCarloReport(BaseModel):
+    """Stochastic resilience stress-test telemetry (P50/P95 SLA & Cost) over perturbed inputs."""
+
+    dataset_id: str
+    run_id: str
+    simulations: int
+    duration_cv: float
+    p50_total_cost: float
+    p95_total_cost: float
+    p50_on_time_pct: float
+    p95_late_jobs: int
+    spoilage_probability_pct: float
+    stockout_probability_pct: float
+    resilience_score: float
+    risk_notes: list[str]

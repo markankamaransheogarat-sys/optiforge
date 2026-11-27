@@ -2,11 +2,49 @@
 
 from __future__ import annotations
 
+import ast
+import operator
 from collections import defaultdict
 from typing import Any
 
+from app.domain.errors import DatasetValidationError
 from app.domain.models import OptimizationResult, ProblemDataset
 from app.olap.dimensions import extract_dimensions
+
+_SAFE_BINOPS: dict[type[ast.operator], Any] = {
+    ast.Add: operator.add,
+    ast.Sub: operator.sub,
+    ast.Mult: operator.mul,
+    ast.Div: lambda a, b: a / b if abs(b) > 1e-12 else 0.0,
+}
+
+
+def evaluate_safe_formula(expr: str, env: dict[str, float]) -> float:
+    """Safely evaluate arithmetic OLAP line-item formula using strict AST whitelist."""
+    try:
+        tree = ast.parse(expr.strip(), mode="eval")
+    except SyntaxError as exc:
+        raise DatasetValidationError(f"Синтаксическая ошибка в формуле: '{expr}'") from exc
+
+    def _eval(node: ast.AST) -> float:
+        if isinstance(node, ast.Expression):
+            return _eval(node.body)
+        if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)):
+            return float(node.value)
+        if isinstance(node, ast.Name):
+            if node.id not in env:
+                raise DatasetValidationError(
+                    f"Неизвестный показатель '{node.id}' в формуле '{expr}'"
+                )
+            return float(env[node.id])
+        if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.UAdd, ast.USub)):
+            v = _eval(node.operand)
+            return v if isinstance(node.op, ast.UAdd) else -v
+        if isinstance(node, ast.BinOp) and type(node.op) in _SAFE_BINOPS:
+            return float(_SAFE_BINOPS[type(node.op)](_eval(node.left), _eval(node.right)))
+        raise DatasetValidationError(f"Запрещённая конструкция в формуле: '{expr}'")
+
+    return round(_eval(tree), 4)
 
 
 def build_material_balance_timeline(
@@ -229,8 +267,55 @@ def build_multicube_bundle(
     versions: list[dict[str, Any]],
     active_run: OptimizationResult | None = None,
     compare_run: OptimizationResult | None = None,
+    custom_formulas: list[dict[str, str]] | None = None,
 ) -> dict[str, Any]:
     """Return unified OLAP dimensions, material ledger, flowchart, and version delta cube."""
+    calculated: list[dict[str, Any]] = []
+    if active_run is not None and custom_formulas:
+        env = {
+            k: float(v)
+            for k, v in active_run.kpis.model_dump().items()
+            if isinstance(v, (int, float))
+        }
+        cmp_env = (
+            {
+                k: float(v)
+                for k, v in compare_run.kpis.model_dump().items()
+                if isinstance(v, (int, float))
+            }
+            if compare_run is not None
+            else None
+        )
+        for item in custom_formulas:
+            name = str(item.get("name") or "").strip()
+            expr = str(item.get("formula") or "").strip()
+            if not name or not expr:
+                continue
+            try:
+                val_a = evaluate_safe_formula(expr, env)
+                val_b = evaluate_safe_formula(expr, cmp_env) if cmp_env is not None else None
+                calculated.append(
+                    {
+                        "name": name,
+                        "formula": expr,
+                        "value": val_a,
+                        "compare_value": val_b,
+                        "delta": round(val_b - val_a, 4) if val_b is not None else None,
+                        "error": None,
+                    }
+                )
+            except DatasetValidationError as exc:
+                calculated.append(
+                    {
+                        "name": name,
+                        "formula": expr,
+                        "value": None,
+                        "compare_value": None,
+                        "delta": None,
+                        "error": exc.message,
+                    }
+                )
+
     return {
         "dimensions": extract_dimensions(dataset, versions=versions),
         "material_balance": build_material_balance_timeline(dataset, active_run),
@@ -240,4 +325,5 @@ def build_multicube_bundle(
             if active_run is not None and compare_run is not None
             else None
         ),
+        "calculated_metrics": calculated,
     }

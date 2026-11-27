@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import hmac
 import json
 import time
@@ -18,6 +20,7 @@ from app.domain.errors import OptiForgeError
 from app.domain.models import (
     JobSpec,
     MachineSpec,
+    MonteCarloReport,
     ObjectiveWeights,
     OptimizationRequest,
     OptimizationResult,
@@ -25,6 +28,7 @@ from app.domain.models import (
     SolverMethod,
 )
 from app.engine.compiled import compile_problem
+from app.engine.montecarlo import run_monte_carlo_stress_test
 from app.engine.neural import NeuroSchedulePolicy, train_neural_policy
 from app.integrations.connectors import (
     fetch_http_json_table,
@@ -44,8 +48,9 @@ from app.olap.multicube import build_multicube_bundle
 from app.storage.repository import OptiForgeRepository
 from app.universal.cascade import (
     compare_universal_scenarios,
-    default_ibp_links,
+    get_persisted_ibp_links,
     run_ibp_cascade,
+    save_persisted_ibp_links,
 )
 from app.universal.copilot import (
     analyze_with_copilot,
@@ -73,17 +78,69 @@ from app.universal.models import (
 from app.universal.solver import list_universal_templates, solve_universal_model
 
 
+def _sign_session_token(username: str, role: str, secret: str) -> str:
+    exp = int(time.time()) + 86400 * 7
+    payload_b64 = base64.urlsafe_b64encode(f"{username}|{role}|{exp}".encode()).decode()
+    sig = hmac.new(secret.encode("utf-8"), payload_b64.encode("utf-8"), hashlib.sha256).hexdigest()
+    return f"sess.{payload_b64}.{sig}"
+
+
+def _verify_session_token(token: str, secret: str) -> tuple[str, str] | None:
+    parts = token.split(".")
+    if len(parts) != 3 or parts[0] != "sess":
+        return None
+    _, payload_b64, sig = parts
+    expected = hmac.new(
+        secret.encode("utf-8"), payload_b64.encode("utf-8"), hashlib.sha256
+    ).hexdigest()
+    if not hmac.compare_digest(sig, expected):
+        return None
+    try:
+        raw = base64.urlsafe_b64decode(payload_b64.encode()).decode()
+        username, role, exp_s = raw.split("|", 2)
+        if int(exp_s) < int(time.time()):
+            return None
+        return username, role
+    except Exception:
+        return None
+
+
 async def _verify_api_token(request: Request) -> None:
-    """Enforce Bearer token auth on all API routes (except health) when OPTIFORGE_API_TOKEN is set."""
-    if request.url.path.endswith("/api/health"):
+    """Enforce Bearer token / RBAC session auth and viewer write-protection."""
+    path = request.url.path
+    if path.endswith(
+        ("/api/health", "/api/auth/login", "/api/auth/register-initial", "/api/auth/me")
+    ):
         return
-    token = request.app.state.settings.api_token
-    if not token:
-        return
+
+    settings = request.app.state.settings
     auth_hdr = request.headers.get("Authorization", "")
     supplied = auth_hdr[7:].strip() if auth_hdr.lower().startswith("bearer ") else ""
-    if not supplied or not hmac.compare_digest(supplied, token):
-        raise HTTPException(status_code=401, detail="Требуется действительный API-токен (Bearer)")
+
+    actor_user = "planner@optiforge.local"
+    actor_role = "director"
+
+    if supplied and supplied.startswith("sess."):
+        parsed = _verify_session_token(supplied, settings.session_secret)
+        if parsed is None:
+            raise HTTPException(status_code=401, detail="Недействительная или просроченная сессия")
+        actor_user, actor_role = parsed
+    elif supplied and settings.api_token and hmac.compare_digest(supplied, settings.api_token):
+        actor_user, actor_role = "api-admin", "director"
+    elif settings.api_token or settings.require_auth:
+        raise HTTPException(status_code=401, detail="Требуется авторизация (Bearer токен)")
+
+    request.state.actor_username = actor_user
+    request.state.actor_role = actor_role
+
+    # RBAC read-only protection for 'viewer' role on state-mutating operations
+    if actor_role == "viewer" and request.method in ("POST", "PUT", "DELETE", "PATCH"):
+        read_safe_posts = ("/api/copilot/analyze",)
+        if not path.endswith(read_safe_posts):
+            raise HTTPException(
+                status_code=403,
+                detail="Роль 'Наблюдатель (viewer)' не имеет прав на изменение моделей и запуск расчётов",
+            )
 
 
 router = APIRouter(
@@ -743,11 +800,67 @@ async def get_olap_multicube(
     elif len(versions) >= 2:
         compare_run = repo.get_run(versions[1]["run_id"])
 
+    custom_formulas = repo.get_kv(f"olap_formulas:{dataset_id}")
     return build_multicube_bundle(
         ds,
         versions=versions,
         active_run=active_run,
         compare_run=compare_run,
+        custom_formulas=custom_formulas if isinstance(custom_formulas, list) else None,
+    )
+
+
+class OlapFormulaItem(BaseModel):
+    """Custom AST-evaluated calculated KPI formula in OLAP MultiCube."""
+
+    name: str = Field(..., min_length=1, max_length=100)
+    formula: str = Field(..., min_length=1, max_length=240)
+
+
+@router.get("/olap/{dataset_id}/formulas")
+async def get_olap_formulas(dataset_id: str, request: Request) -> list[dict[str, str]]:
+    """Return custom calculated formulas stored for a dataset's MultiCube."""
+    _, repo, _, _ = _deps(request)
+    raw = repo.get_kv(f"olap_formulas:{dataset_id}")
+    return raw if isinstance(raw, list) else []
+
+
+@router.put("/olap/{dataset_id}/formulas")
+async def save_olap_formulas(
+    dataset_id: str,
+    formulas: list[OlapFormulaItem],
+    request: Request,
+) -> list[dict[str, str]]:
+    """Persist custom AST formulas for a dataset's MultiCube."""
+    _, repo, _, _ = _deps(request)
+    payload = [f.model_dump() for f in formulas]
+    repo.save_kv(f"olap_formulas:{dataset_id}", payload)
+    return payload
+
+
+@router.post("/schedule/{dataset_id}/montecarlo")
+async def monte_carlo_stress_test(
+    dataset_id: str,
+    request: Request,
+    run_id: str | None = None,
+    simulations: int = 120,
+    duration_cv: float = 0.15,
+) -> MonteCarloReport:
+    """Run P50/P95 stochastic Monte Carlo simulation over an existing schedule."""
+    _, repo, _, _ = _deps(request)
+    ds = repo.get_dataset(dataset_id)
+    if run_id:
+        run_res = repo.get_run(run_id)
+    else:
+        runs = repo.list_runs(dataset_id, limit=1)
+        if not runs:
+            raise OptiForgeError("Сначала выполните оптимизацию расписания для Монте-Карло теста")
+        run_res = repo.get_run(runs[0]["run_id"])
+    return run_monte_carlo_stress_test(
+        ds,
+        run_res,
+        simulations=max(20, min(simulations, 500)),
+        duration_cv=max(0.02, min(duration_cv, 0.5)),
     )
 
 
@@ -919,9 +1032,108 @@ async def compare_saved_universal_scenarios(
 
 
 @router.get("/ibp/links")
-async def get_default_ibp_links() -> list[IBPLinkRule]:
-    """Return standard causal links across Sales, Fleet, Logistics, HR & FP&A."""
-    return default_ibp_links()
+async def get_default_ibp_links(request: Request) -> list[IBPLinkRule]:
+    """Return persisted (or default) causal links across Sales, Fleet, Logistics, HR & FP&A."""
+    _, repo, _, _ = _deps(request)
+    return get_persisted_ibp_links(repo)
+
+
+@router.put("/ibp/links")
+async def update_ibp_links(links: list[IBPLinkRule], request: Request) -> list[IBPLinkRule]:
+    """Save customized cross-domain causal links for the Enterprise IBP Cascade."""
+    _, repo, _, _ = _deps(request)
+    return save_persisted_ibp_links(repo, links)
+
+
+# --- RBAC Authentication & Users ---
+
+
+class AuthLoginRequest(BaseModel):
+    """Username + password login request."""
+
+    username: str = Field(..., min_length=2, max_length=64)
+    password: str = Field(..., min_length=4, max_length=128)
+    display_name: str = Field(default="", max_length=100)
+    role: str = Field(default="analyst")
+
+
+@router.post("/auth/register-initial")
+async def auth_register_initial(req: AuthLoginRequest, request: Request) -> dict[str, Any]:
+    """Bootstrap the very first 'director' user if no users exist yet."""
+    settings, repo, _, _ = _deps(request)
+    if repo.list_users():
+        raise HTTPException(status_code=403, detail="Первый администратор уже зарегистрирован")
+    user = repo.upsert_user(
+        req.username, req.password, role="director", display_name=req.display_name
+    )
+    token = _sign_session_token(user["username"], user["role"], settings.session_secret)
+    return {"token": token, "user": user}
+
+
+@router.post("/auth/login")
+async def auth_login(req: AuthLoginRequest, request: Request) -> dict[str, Any]:
+    """Authenticate an RBAC user and return a signed HMAC session token."""
+    settings, repo, _, _ = _deps(request)
+    user = repo.verify_user(req.username, req.password)
+    if user is None:
+        raise HTTPException(status_code=401, detail="Неверный логин или пароль")
+    token = _sign_session_token(user["username"], user["role"], settings.session_secret)
+    return {"token": token, "user": user}
+
+
+@router.get("/auth/me")
+async def auth_me(request: Request) -> dict[str, Any]:
+    """Inspect current auth configuration, user count, and active caller role."""
+    settings, repo, _, _ = _deps(request)
+    auth_hdr = request.headers.get("Authorization", "")
+    supplied = auth_hdr[7:].strip() if auth_hdr.lower().startswith("bearer ") else ""
+    if supplied and supplied.startswith("sess."):
+        parsed = _verify_session_token(supplied, settings.session_secret)
+        if parsed:
+            return {
+                "authenticated": True,
+                "username": parsed[0],
+                "role": parsed[1],
+                "auth_required": settings.require_auth or bool(settings.api_token),
+                "has_users": bool(repo.list_users()),
+            }
+    if supplied and settings.api_token and hmac.compare_digest(supplied, settings.api_token):
+        return {
+            "authenticated": True,
+            "username": "api-admin",
+            "role": "director",
+            "auth_required": True,
+            "has_users": bool(repo.list_users()),
+        }
+    return {
+        "authenticated": False,
+        "username": "anonymous",
+        "role": "director" if not (settings.require_auth or settings.api_token) else "guest",
+        "auth_required": settings.require_auth or bool(settings.api_token),
+        "has_users": bool(repo.list_users()),
+    }
+
+
+@router.get("/auth/users")
+async def auth_list_users(request: Request) -> list[dict[str, str]]:
+    """List registered users (requires director role)."""
+    if getattr(request.state, "actor_role", "director") != "director":
+        raise HTTPException(status_code=403, detail="Требуется роль 'director'")
+    _, repo, _, _ = _deps(request)
+    return repo.list_users()
+
+
+@router.post("/auth/users")
+async def auth_create_user(req: AuthLoginRequest, request: Request) -> dict[str, str]:
+    """Create or update an RBAC user (requires director role)."""
+    if getattr(request.state, "actor_role", "director") != "director":
+        raise HTTPException(
+            status_code=403, detail="Создавать пользователей может только 'director'"
+        )
+    _, repo, _, _ = _deps(request)
+    return repo.upsert_user(
+        req.username, req.password, role=req.role, display_name=req.display_name
+    )
 
 
 @router.post("/ibp/cascade/run")

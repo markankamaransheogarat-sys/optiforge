@@ -67,6 +67,25 @@ def default_ibp_links() -> list[IBPLinkRule]:
     ]
 
 
+def get_persisted_ibp_links(repo: OptiForgeRepository) -> list[IBPLinkRule]:
+    """Return user-customized IBP causal links if saved, else defaults."""
+    raw = repo.get_kv("ibp_links")
+    if isinstance(raw, list) and raw:
+        try:
+            return [IBPLinkRule.model_validate(item) for item in raw]
+        except Exception:
+            pass
+    return default_ibp_links()
+
+
+def save_persisted_ibp_links(
+    repo: OptiForgeRepository, links: list[IBPLinkRule]
+) -> list[IBPLinkRule]:
+    """Persist customized causal links across holding domains in SQLite."""
+    repo.save_kv("ibp_links", [lnk.model_dump() for lnk in links])
+    return links
+
+
 def _resolve_domain_models(repo: OptiForgeRepository) -> dict[str, UniversalModel]:
     """Prefer user's persisted model for each domain, falling back to base industry templates."""
     models: dict[str, UniversalModel] = {
@@ -99,7 +118,7 @@ def run_ibp_cascade(
     """Execute end-to-end holding cascade: Sales -> Rail Fleet & Logistics & HR -> FP&A."""
     t0 = time.monotonic()
     models = _resolve_domain_models(repo)
-    links = req.links if req.links is not None else default_ibp_links()
+    links = req.links if req.links is not None else get_persisted_ibp_links(repo)
     order = ["sales_sop", "rail_fleet", "logistics", "hr_wfm", "fpa"]
 
     # Scale Sales S&OP capacity & upper demand bounds by sales_demand_multiplier

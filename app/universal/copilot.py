@@ -2,11 +2,10 @@
 
 from __future__ import annotations
 
-import json
 import re
-import urllib.error
-import urllib.request
 from datetime import UTC, datetime
+
+import httpx
 
 from app.domain.models import OptimizationResult
 from app.integrations.connectors import validate_http_url
@@ -63,19 +62,16 @@ def _call_openai_compat(
     if cfg.api_key.strip():
         headers["Authorization"] = f"Bearer {cfg.api_key.strip()}"
 
-    req = urllib.request.Request(
-        safe_url,
-        data=json.dumps(payload).encode("utf-8"),
-        headers=headers,
-        method="POST",
-    )
     try:
-        with urllib.request.urlopen(req, timeout=20.0) as resp:
-            body = json.loads(resp.read().decode("utf-8"))
+        with httpx.Client(timeout=20.0, follow_redirects=False) as client:
+            resp = client.post(safe_url, json=payload, headers=headers)
+            if resp.status_code != 200:
+                return None
+            body = resp.json()
             choices = body.get("choices") or []
             if choices:
                 return str(choices[0]["message"]["content"]).strip()
-    except (urllib.error.URLError, TimeoutError, KeyError, json.JSONDecodeError, ValueError):
+    except (httpx.HTTPError, TimeoutError, KeyError, ValueError):
         return None
     return None
 
