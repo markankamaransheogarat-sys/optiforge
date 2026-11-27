@@ -23,6 +23,7 @@ from app.engine.neural import NeuroSchedulePolicy, train_neural_policy
 from app.io.spreadsheets import (
     export_dataset_template_xlsx,
     export_schedule_report_xlsx,
+    parse_pasted_table,
     parse_spreadsheet_upload,
 )
 from app.storage.repository import OptiForgeRepository
@@ -88,6 +89,22 @@ async def delete_dataset(dataset_id: str, request: Request) -> dict[str, str]:
     _, repo, _, _ = _deps(request)
     repo.delete_dataset(dataset_id)
     return {"deleted": dataset_id}
+
+
+class PasteTableRequest(BaseModel):
+    """Raw CSV/TSV text pasted directly from Excel or Google Sheets."""
+
+    raw_text: str = Field(..., min_length=5)
+    name: str | None = Field(default=None, max_length=160)
+
+
+@router.post("/datasets/paste")
+async def paste_dataset(req: PasteTableRequest, request: Request) -> ProblemDataset:
+    """Import copied Excel/CSV rows directly from clipboard text."""
+    _, repo, _, _ = _deps(request)
+    ds = parse_pasted_table(req.raw_text, dataset_name=req.name)
+    compile_problem(ds)
+    return repo.save_dataset(ds)
 
 
 @router.post("/datasets/upload")

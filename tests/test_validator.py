@@ -33,12 +33,12 @@ def test_validator_catches_injected_violations() -> None:
     assert rep_missing.is_valid is False
     assert any(i.constraint == "job_completeness" for i in rep_missing.issues)
 
-    # 3. Inject ineligible machine for NUT_CRUNCH job
-    nut_op = next(o for o in ops if o.family == "NUT_CRUNCH")
+    # 3. Inject ineligible machine for ОРЕХ_АЛЛЕРГЕН job
+    nut_op = next(o for o in ops if o.family == "ОРЕХ_АЛЛЕРГЕН")
     bad_ops = [o.model_copy(deep=True) for o in ops]
     for o in bad_ops:
         if o.job_id == nut_op.job_id:
-            o.machine_id = "LINE-A"
+            o.machine_id = "ЛИНИЯ-А"
     rep_elig = validate_schedule(ds, bad_ops)
     assert rep_elig.is_valid is False
     assert any(i.constraint == "machine_eligibility" for i in rep_elig.issues)

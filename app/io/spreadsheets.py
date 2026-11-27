@@ -256,14 +256,48 @@ def _default_machines_for_jobs(jobs: list[JobSpec]) -> list[MachineSpec]:
     return [MachineSpec(id=mid, name=f"Production {mid}", speed_factor=1.0) for mid in discovered]
 
 
+def _parse_delimited_text(
+    text: str, source_label: str, dataset_name: str | None = None
+) -> ProblemDataset:
+    lines = [ln for ln in text.splitlines() if ln.strip()]
+    if len(lines) < 2:
+        raise SchemaImportError(
+            "Таблица должна содержать строку заголовков и хотя бы одну строку данных"
+        )
+    head = lines[0]
+    if head.count("\t") >= max(head.count(";"), head.count(","), 1):
+        sep = "\t"
+    elif head.count(";") > head.count(","):
+        sep = ";"
+    else:
+        sep = ","
+    rows = list(csv.reader(io.StringIO("\n".join(lines)), delimiter=sep))
+    records = _parse_rows_to_dicts(rows)
+    if not records:
+        raise SchemaImportError("В таблице не найдены строки с данными")
+    jobs = _parse_jobs(records)
+    machines = _default_machines_for_jobs(jobs)
+    return ProblemDataset(
+        name=dataset_name or f"Импорт ({source_label})",
+        description=f"Загружено из {source_label} ({len(jobs)} заказов)",
+        machines=machines,
+        jobs=jobs,
+    )
+
+
+def parse_pasted_table(raw_text: str, dataset_name: str | None = None) -> ProblemDataset:
+    """Parse raw TSV/CSV text pasted directly from Excel or Google Sheets."""
+    return _parse_delimited_text(raw_text, "буфера обмена Excel/CSV", dataset_name=dataset_name)
+
+
 def parse_spreadsheet_upload(
     filename: str,
     content: bytes,
     dataset_name: str | None = None,
 ) -> ProblemDataset:
-    """Parse uploaded .xlsx, .csv, or .json into a validated ProblemDataset."""
+    """Parse uploaded .xlsx, .csv, .tsv, or .json into a validated ProblemDataset."""
     lower = filename.lower()
-    inferred_name = dataset_name or re.sub(r"\.[^.]+$", "", filename) or "Imported Plan"
+    inferred_name = dataset_name or re.sub(r"\.[^.]+$", "", filename) or "Импортированный план"
 
     if lower.endswith(".json"):
         try:
@@ -272,28 +306,14 @@ def parse_spreadsheet_upload(
                 payload["name"] = inferred_name
             return ProblemDataset.model_validate(payload)
         except Exception as exc:
-            raise SchemaImportError(f"Invalid JSON dataset: {exc}") from exc
+            raise SchemaImportError(f"Некорректный JSON-файл: {exc}") from exc
 
-    if lower.endswith(".csv"):
+    if lower.endswith(".csv") or lower.endswith(".tsv") or lower.endswith(".txt"):
         try:
             text = content.decode("utf-8-sig")
         except UnicodeDecodeError:
             text = content.decode("cp1251", errors="replace")
-        dialect_sep = (
-            ";" if text.splitlines()[0].count(";") > text.splitlines()[0].count(",") else ","
-        )
-        rows = list(csv.reader(io.StringIO(text), delimiter=dialect_sep))
-        records = _parse_rows_to_dicts(rows)
-        if not records:
-            raise SchemaImportError("CSV file contains no data rows")
-        jobs = _parse_jobs(records)
-        machines = _default_machines_for_jobs(jobs)
-        return ProblemDataset(
-            name=inferred_name,
-            description=f"Imported from CSV ({filename})",
-            machines=machines,
-            jobs=jobs,
-        )
+        return _parse_delimited_text(text, filename, dataset_name=inferred_name)
 
     if lower.endswith(".xlsx"):
         try:
@@ -465,63 +485,79 @@ def export_dataset_template_xlsx(dataset: ProblemDataset) -> bytes:
 
 
 def export_schedule_report_xlsx(result: OptimizationResult) -> bytes:
-    """Generate a multi-sheet executive Excel schedule & KPI report."""
+    """Generate a multi-sheet executive Excel schedule & KPI report in Russian."""
     wb = Workbook()
 
-    # Sheet 1: Executive KPIs
+    # Лист 1: Сводка KPI
     ws_kpi = wb.active
-    ws_kpi.title = "Executive_KPIs"
-    _style_sheet_header(ws_kpi, ["Metric", "Value", "Notes"], fill_hex="0D9488")
+    ws_kpi.title = "KPI_Сводка"
+    _style_sheet_header(ws_kpi, ["Показатель", "Значение", "Примечание"], fill_hex="0D9488")
     k = result.kpis
     rows = [
-        ("Dataset", result.dataset_name, f"Run ID: {result.run_id}"),
+        ("Сценарий / Датасет", result.dataset_name, f"ID запуска: {result.run_id}"),
         (
-            "Solver Method",
+            "Алгоритм расчёта",
             result.method.value.upper(),
-            f"Workers: {result.workers_used}, Iterations: {result.iterations}",
+            f"Ядер CPU: {result.workers_used}, Итераций: {result.iterations}",
         ),
-        ("Runtime (sec)", result.runtime_sec, f"Seed: {result.seed}"),
-        ("Total Cost", k.total_cost, f"Improvement vs EDD: {result.improvement_vs_edd_pct:+.2f}%"),
-        ("Tardiness Cost", k.tardiness_cost, f"Total late minutes: {k.total_tardiness_min}"),
-        ("Setup / Wash Cost", k.setup_cost, f"Total setup minutes: {k.total_setup_min}"),
-        ("Run Cost", k.run_cost, f"Processing minutes: {k.total_proc_min}"),
-        ("Overtime Cost", k.overtime_cost, ""),
-        ("Makespan (min)", k.makespan_min, f"{k.makespan_min / 60.0:.2f} hours"),
-        ("On-Time Delivery (%)", k.on_time_pct, f"Late jobs: {k.late_jobs_count}"),
-        ("Line Utilization (%)", k.utilization_pct, ""),
-        ("Material Shortage", k.material_shortage_units, "0 means full BOM feasibility"),
+        ("Время расчёта (сек)", result.runtime_sec, f"Seed: {result.seed}"),
         (
-            "Audit Validation",
-            "VALID" if result.validation.is_valid else "FAILED",
-            f"Checked {result.validation.checked_operations} ops",
+            "Суммарные издержки (₽)",
+            k.total_cost,
+            f"Экономия vs EDD: {result.improvement_vs_edd_pct:+.2f}%",
+        ),
+        (
+            "Штраф за опоздания (₽)",
+            k.tardiness_cost,
+            f"Опоздание суммарно: {k.total_tardiness_min} мин",
+        ),
+        (
+            "Затраты на переналадки/мойки (₽)",
+            k.setup_cost,
+            f"Время переналадок: {k.total_setup_min} мин",
+        ),
+        (
+            "Операционная работа линий (₽)",
+            k.run_cost,
+            f"Чистое время работы: {k.total_proc_min} мин",
+        ),
+        ("Сверхурочные (₽)", k.overtime_cost, ""),
+        ("Горизонт плана / Makespan (мин)", k.makespan_min, f"{k.makespan_min / 60.0:.2f} ч"),
+        ("Выполнение в срок / OTIF (%)", k.on_time_pct, f"Опоздавших заказов: {k.late_jobs_count}"),
+        ("Средняя загрузка линий (%)", k.utilization_pct, ""),
+        ("Дефицит сырья (ед.)", k.material_shortage_units, "0 = 100% обеспеченность сырьём"),
+        (
+            "Независимый аудит ограничений",
+            "ПРОЙДЕН" if result.validation.is_valid else "ОШИБКИ",
+            f"Проверено операций: {result.validation.checked_operations}",
         ),
     ]
     for r in rows:
         ws_kpi.append(list(r))
     _autofit_columns(ws_kpi)
 
-    # Sheet 2: Packed Schedule
-    ws_sched = wb.create_sheet("Packed_Schedule")
+    # Лист 2: Детальный график производства
+    ws_sched = wb.create_sheet("План_Производства")
     _style_sheet_header(
         ws_sched,
         [
-            "Machine",
-            "Pos",
-            "Job ID",
-            "SKU",
-            "Family",
-            "Qty",
-            "Prev Family",
-            "Setup Start (m)",
-            "Setup (m)",
-            "Setup Cost",
-            "Start (m)",
-            "End (m)",
-            "Duration (m)",
-            "Due (m)",
-            "Tardiness (m)",
-            "Tardiness Cost",
-            "Neural Risk",
+            "Линия",
+            "№ в очереди",
+            "Код заказа",
+            "Продукт / SKU",
+            "Семейство",
+            "Объём",
+            "Предыдущее семейство",
+            "Старт переналадки (мин)",
+            "Переналадка (мин)",
+            "Стоимость переналадки (₽)",
+            "Старт производства (мин)",
+            "Окончание (мин)",
+            "Длительность (мин)",
+            "Дедлайн (мин)",
+            "Опоздание (мин)",
+            "Штраф опоздания (₽)",
+            "Риск нейросети",
         ],
     )
     for op in sorted(result.operations, key=lambda o: (o.machine_id, o.position)):
@@ -548,23 +584,23 @@ def export_schedule_report_xlsx(result: OptimizationResult) -> bytes:
         )
     _autofit_columns(ws_sched)
 
-    # Sheet 3: Machine Utilization
-    ws_mach = wb.create_sheet("Machine_Utilization")
+    # Лист 3: Загрузка линий
+    ws_mach = wb.create_sheet("Загрузка_Линий")
     _style_sheet_header(
         ws_mach,
         [
-            "Machine ID",
-            "Name",
-            "Jobs",
-            "Busy (m)",
-            "Setup (m)",
-            "Idle (m)",
-            "End (m)",
-            "Utilization %",
-            "Run Cost",
-            "Setup Cost",
-            "Overtime Cost",
-            "Tardiness Cost",
+            "ID Линии",
+            "Название",
+            "Заказов",
+            "Занято (мин)",
+            "Переналадки (мин)",
+            "Простой (мин)",
+            "Финиш (мин)",
+            "Загрузка %",
+            "Работа (₽)",
+            "Переналадки (₽)",
+            "Сверхурочные (₽)",
+            "Опоздания (₽)",
         ],
     )
     for ms in result.machine_summaries:
@@ -586,19 +622,19 @@ def export_schedule_report_xlsx(result: OptimizationResult) -> bytes:
         )
     _autofit_columns(ws_mach)
 
-    # Sheet 4: Audit & Baselines
-    ws_audit = wb.create_sheet("Baselines_&_Audit")
+    # Лист 4: Сравнение бейзлайнов
+    ws_audit = wb.create_sheet("Бенчмарк_и_Аудит")
     _style_sheet_header(
         ws_audit,
         [
-            "Method",
-            "Total Cost",
-            "Tardiness Cost",
-            "Setup Cost",
-            "Makespan (m)",
-            "Late Jobs",
-            "On-Time %",
-            "Runtime (s)",
+            "Метод",
+            "Итого издержки (₽)",
+            "Опоздания (₽)",
+            "Переналадки (₽)",
+            "Makespan (мин)",
+            "Опоздавших",
+            "В срок %",
+            "Время (сек)",
         ],
     )
     for b in result.baselines:

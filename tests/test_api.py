@@ -93,3 +93,32 @@ def test_full_api_workflow(tmp_path: Path) -> None:
         bench = client.post(f"/api/benchmark/{ds_id}?time_limit_sec=0.3")
         assert bench.status_code == 200
         assert len(bench.json()["results"]) == 6
+
+        # 7. Paste tab-delimited Excel rows in Russian + 150-order FMCG stress optimize
+        pasted = client.post(
+            "/api/datasets/paste",
+            json={
+                "name": "Цех из Excel",
+                "raw_text": (
+                    "код\tтовар\tсемейство\tдлительность\tдедлайн\tприоритет\n"
+                    "П-1\tКефир\tМОЛОКО\t30\t120\t20000\n"
+                    "П-2\tЙогурт\tЯГОДЫ\t45\t150\t25000\n"
+                ),
+            },
+        )
+        assert pasted.status_code == 200
+        assert len(pasted.json()["jobs"]) == 2
+
+        fmcg_opt = client.post(
+            "/api/optimize",
+            json={
+                "dataset_id": "preset-fmcg-bottling",
+                "method": "neuro_alns",
+                "time_limit_sec": 0.6,
+                "workers": 1,
+            },
+        )
+        assert fmcg_opt.status_code == 200
+        fmcg_json = fmcg_opt.json()
+        assert len(fmcg_json["operations"]) == 150
+        assert fmcg_json["validation"]["is_valid"] is True

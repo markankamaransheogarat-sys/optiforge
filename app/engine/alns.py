@@ -470,6 +470,11 @@ def _single_worker_alns(
         accepted = False
         reward = 0.0
         if cand_eval.total_cost < best_eval.total_cost - 1e-6:
+            polished = quick_local_polish(problem, cand_seq)
+            pol_eval = evaluate_solution(problem, polished)
+            if pol_eval.total_cost <= cand_eval.total_cost:
+                cand_seq = polished
+                cand_eval = pol_eval
             best_seq = [list(s) for s in cand_seq]
             best_eval = cand_eval
             cur_seq = cand_seq

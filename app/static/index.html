@@ -1,9 +1,11 @@
 <!doctype html>
-<html lang="en">
+<html lang="ru">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>OptiForge — Cloud IBP & Neural-Heuristic APS Engine</title>
+    <title>
+      OptiForge — Облачное IBP и нейро-эвристическое планирование производства
+    </title>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
@@ -15,7 +17,7 @@
   <body>
     <div class="ambient-glow"></div>
 
-    <!-- Top Command Header -->
+    <!-- Верхняя панель управления -->
     <header class="topbar">
       <div class="brand">
         <div class="brand-mark">
@@ -35,32 +37,32 @@
             OPTIFORGE <span class="badge-pro">NEURAL APS</span>
           </div>
           <div class="brand-sub">
-            Cloud IBP • ALNS + Simulated Annealing • NeuroSchedule MLP
+            Облачный IBP • ALNS + Имитация отжига • Нейросеть NeuroSchedule
           </div>
         </div>
       </div>
 
       <div class="command-controls">
         <div class="control-group">
-          <label for="dataset-select">Scenario / Table</label>
+          <label for="dataset-select">Сценарий / Таблица</label>
           <select id="dataset-select" class="ctrl-select"></select>
         </div>
 
         <div class="control-group">
-          <label for="method-select">Engine</label>
+          <label for="method-select">Движок расчёта</label>
           <select id="method-select" class="ctrl-select">
-            <option value="neuro_alns" selected>Neuro-ALNS (Hybrid AI)</option>
-            <option value="alns">ALNS + Annealing</option>
-            <option value="min_setup">Min-Setup Greedy</option>
-            <option value="wspt">WSPT Dispatch</option>
-            <option value="edd">EDD Baseline</option>
-            <option value="spt">SPT Baseline</option>
+            <option value="neuro_alns" selected>Neuro-ALNS (Гибрид ИИ)</option>
+            <option value="alns">ALNS + Отжиг</option>
+            <option value="min_setup">Min-Setup (минимум моек)</option>
+            <option value="wspt">WSPT (вес/время)</option>
+            <option value="edd">EDD (по дедлайну)</option>
+            <option value="spt">SPT (быстрые первыми)</option>
           </select>
         </div>
 
         <div class="control-group compact">
           <label for="time-limit"
-            >Budget <span id="time-limit-val" class="mono">2.5s</span></label
+            >Лимит <span id="time-limit-val" class="mono">2.5с</span></label
           >
           <input
             id="time-limit"
@@ -73,37 +75,37 @@
         </div>
 
         <div class="control-group compact">
-          <label for="workers-select">Cores</label>
+          <label for="workers-select">Потоки CPU</label>
           <select id="workers-select" class="ctrl-select">
-            <option value="1">1 Core</option>
-            <option value="2" selected>2 Cores</option>
-            <option value="4">4 Cores</option>
+            <option value="1">1 ядро</option>
+            <option value="2" selected>2 ядра</option>
+            <option value="4">4 ядра</option>
           </select>
         </div>
 
         <button id="btn-run" class="btn btn-primary">
           <span class="btn-dot"></span>
-          <span id="btn-run-label">Optimize & Pack</span>
+          <span id="btn-run-label">Упаковать план</span>
         </button>
 
         <button
           id="btn-export-xlsx"
           class="btn btn-secondary"
           disabled
-          title="Export Packed Schedule (.xlsx)"
+          title="Скачать готовый отчёт и график в Excel (.xlsx)"
         >
-          Export .XLSX
+          Скачать .XLSX
         </button>
 
         <label
           class="btn btn-ghost upload-trigger"
-          title="Import CSV, XLSX or JSON"
+          title="Загрузить .xlsx, .csv или .json"
         >
-          Upload Table
+          Загрузить таблицу
           <input
             id="file-upload-input"
             type="file"
-            accept=".xlsx,.csv,.json"
+            accept=".xlsx,.csv,.tsv,.json"
             hidden
           />
         </label>
@@ -111,106 +113,109 @@
     </header>
 
     <main class="shell">
-      <!-- Live Status Banner -->
+      <!-- Живая полоса телеметрии -->
       <section id="status-strip" class="status-strip hidden">
         <div class="status-left">
           <span class="pulse-ring"></span>
           <span id="status-text" class="mono"
-            >Streaming optimization telemetry...</span
+            >Идёт поиск оптимального расписания...</span
           >
         </div>
         <div class="status-metrics mono">
-          <span>Iter: <strong id="live-iter">0</strong></span>
-          <span>Best Cost: <strong id="live-best">—</strong></span>
-          <span>Temp: <strong id="live-temp">—</strong></span>
+          <span>Итерация: <strong id="live-iter">0</strong></span>
+          <span>Лучшие издержки: <strong id="live-best">—</strong></span>
+          <span>Температура отжига: <strong id="live-temp">—</strong></span>
         </div>
       </section>
 
-      <!-- KPI Strip -->
+      <!-- Панель ключевых метрик (KPI) -->
       <section class="kpi-grid">
         <article class="kpi-card highlight">
-          <div class="kpi-label">Total Economic Cost</div>
+          <div class="kpi-label">Итоговые издержки</div>
           <div class="kpi-value mono" id="kpi-total-cost">—</div>
           <div class="kpi-foot">
             <span id="kpi-improvement" class="pill pill-emerald"
-              >Awaiting run</span
+              >Ожидание расчёта</span
             >
           </div>
         </article>
 
         <article class="kpi-card">
-          <div class="kpi-label">On-Time Delivery</div>
+          <div class="kpi-label">Выполнение в срок (OTIF)</div>
           <div class="kpi-value mono" id="kpi-ontime">—</div>
           <div class="kpi-foot">
-            <span id="kpi-late-jobs" class="muted mono">Late jobs: —</span>
+            <span id="kpi-late-jobs" class="muted mono">Опоздавших: —</span>
           </div>
         </article>
 
         <article class="kpi-card">
-          <div class="kpi-label">Changeover & Wash</div>
+          <div class="kpi-label">Переналадки и мойки</div>
           <div class="kpi-value mono" id="kpi-setup">—</div>
           <div class="kpi-foot">
-            <span id="kpi-setup-cost" class="muted mono">Setup cost: —</span>
+            <span id="kpi-setup-cost" class="muted mono">Затраты: —</span>
           </div>
         </article>
 
         <article class="kpi-card">
-          <div class="kpi-label">Makespan & Utilization</div>
+          <div class="kpi-label">Горизонт и загрузка</div>
           <div class="kpi-value mono" id="kpi-makespan">—</div>
           <div class="kpi-foot">
-            <span id="kpi-util" class="muted mono">Utilization: —</span>
+            <span id="kpi-util" class="muted mono">Загрузка линий: —</span>
           </div>
         </article>
 
         <article class="kpi-card">
-          <div class="kpi-label">Constraint Audit</div>
+          <div class="kpi-label">Аудит ограничений</div>
           <div class="kpi-value mono" id="kpi-audit">—</div>
           <div class="kpi-foot">
             <span id="kpi-audit-detail" class="muted mono"
-              >Zero-trust validator</span
+              >Независимый валидатор</span
             >
           </div>
         </article>
 
         <article class="kpi-card">
-          <div class="kpi-label">Engine Telemetry</div>
+          <div class="kpi-label">Телеметрия движка</div>
           <div class="kpi-value mono" id="kpi-runtime">—</div>
           <div class="kpi-foot">
-            <span id="kpi-iters" class="muted mono">Iterations: —</span>
+            <span id="kpi-iters" class="muted mono">Итераций: —</span>
           </div>
         </article>
       </section>
 
-      <!-- Navigation Tabs -->
+      <!-- Вкладки -->
       <nav class="tabs-bar">
         <button class="tab-btn active" data-tab="gantt">
-          Gantt & Line Schedule
+          Диаграмма Ганта и очереди
         </button>
         <button class="tab-btn" data-tab="convergence">
-          Convergence & ROI Benchmark
+          Сходимость и сравнение методов
         </button>
-        <button class="tab-btn" data-tab="tables">Data Tables & Upload</button>
-        <button class="tab-btn" data-tab="neural">NeuroSchedule AI Lab</button>
+        <button class="tab-btn" data-tab="tables">
+          Таблицы, Excel и ввод данных
+        </button>
+        <button class="tab-btn" data-tab="neural">
+          Нейросеть NeuroSchedule
+        </button>
       </nav>
 
-      <!-- TAB 1: GANTT -->
+      <!-- ВКЛАДКА 1: ГАНТ -->
       <section id="tab-gantt" class="tab-panel active">
         <div class="panel">
           <div class="panel-head">
             <div>
-              <h2>Interactive Production Gantt</h2>
+              <h2>Интерактивный производственный график (Гант)</h2>
               <p class="panel-sub">
-                Amber hatched blocks = sequence-dependent changeover/wash • Red
-                outline = tardy past due date • Dark stripes = maintenance
-                window
+                Янтарная штриховка = переналадка/мойка • Красная рамка = срыв
+                дедлайна • Серая полоса = плановое ТО
               </p>
             </div>
             <div class="gantt-toolbar">
               <select id="gantt-family-filter" class="ctrl-select small">
-                <option value="ALL">All Product Families</option>
+                <option value="ALL">Все семейства продукции</option>
               </select>
               <div class="zoom-wrap">
-                <span class="muted mono">Zoom</span>
+                <span class="muted mono">Масштаб</span>
                 <input
                   id="gantt-zoom"
                   type="range"
@@ -225,8 +230,8 @@
           <div id="gantt-legend" class="gantt-legend"></div>
           <div id="gantt-viewport" class="gantt-viewport">
             <div class="empty-state">
-              Select a scenario and click <strong>Optimize & Pack</strong> to
-              generate the live Gantt schedule.
+              Выберите завод и нажмите <strong>Упаковать план</strong> для
+              расчёта оптимального графика.
             </div>
           </div>
         </div>
@@ -234,34 +239,34 @@
         <div class="two-col">
           <div class="panel">
             <div class="panel-head">
-              <h3>Line Utilization & Cost Breakdown</h3>
+              <h3>Загрузка и экономика по линиям</h3>
             </div>
             <div id="machine-cards" class="machine-cards"></div>
           </div>
 
           <div class="panel">
             <div class="panel-head">
-              <h3>Packed Operation Sequence</h3>
+              <h3>Упакованная очередь операций</h3>
               <input
                 id="ops-search"
                 class="ctrl-input small"
                 type="text"
-                placeholder="Filter job, SKU, machine..."
+                placeholder="Поиск по заказу, SKU, линии..."
               />
             </div>
             <div class="table-scroll tall">
               <table class="data-table">
                 <thead>
                   <tr>
-                    <th>Line</th>
-                    <th>Job</th>
-                    <th>SKU</th>
-                    <th>Family</th>
-                    <th>Setup</th>
-                    <th>Window</th>
-                    <th>Due</th>
-                    <th>Late</th>
-                    <th>Risk</th>
+                    <th>Линия</th>
+                    <th>Заказ</th>
+                    <th>Продукт / SKU</th>
+                    <th>Семейство</th>
+                    <th>Мойка</th>
+                    <th>Окно</th>
+                    <th>Срок</th>
+                    <th>Опозд.</th>
+                    <th>Риск ИИ</th>
                   </tr>
                 </thead>
                 <tbody id="ops-tbody"></tbody>
@@ -271,15 +276,16 @@
         </div>
       </section>
 
-      <!-- TAB 2: CONVERGENCE & ROI -->
+      <!-- ВКЛАДКА 2: СХОДИМОСТЬ И БЕНЧМАРК -->
       <section id="tab-convergence" class="tab-panel">
         <div class="two-col">
           <div class="panel">
             <div class="panel-head">
               <div>
-                <h3>Real-Time Cost Convergence</h3>
+                <h3>Сходимость целевой функции в реальном времени</h3>
                 <p class="panel-sub">
-                  Global best cost vs Simulated Annealing acceptance trajectory
+                  Лучшие найденные издержки (зелёная) против траектории отжига
+                  (голубая)
                 </p>
               </div>
             </div>
@@ -289,10 +295,10 @@
           <div class="panel">
             <div class="panel-head">
               <div>
-                <h3>Adaptive ALNS Operator Weights</h3>
+                <h3>Адаптивные веса операторов ALNS</h3>
                 <p class="panel-sub">
-                  Ropke-Pisinger roulette selection weights & global
-                  improvements
+                  Обучение рулетки выбора (Ropke-Pisinger) и число улучшений
+                  глобального рекорда
                 </p>
               </div>
             </div>
@@ -303,28 +309,28 @@
         <div class="panel">
           <div class="panel-head">
             <div>
-              <h3>Heuristic & AI Benchmark Matrix</h3>
+              <h3>Бенчмарк эвристик и ИИ-движка</h3>
               <p class="panel-sub">
-                Side-by-side comparison of dispatching rules vs ALNS vs
-                Neuro-ALNS
+                Честное сравнение классических правил диспетчеризации, чистого
+                ALNS и гибрида Neuro-ALNS
               </p>
             </div>
             <button id="btn-run-benchmark" class="btn btn-secondary">
-              Run Full 6-Method Benchmark
+              Прогнать все 6 алгоритмов
             </button>
           </div>
           <div class="table-scroll">
             <table class="data-table">
               <thead>
                 <tr>
-                  <th>Method</th>
-                  <th>Total Cost</th>
-                  <th>Tardiness Cost</th>
-                  <th>Setup Cost</th>
-                  <th>Makespan</th>
-                  <th>Late Jobs</th>
-                  <th>On-Time %</th>
-                  <th>Runtime</th>
+                  <th>Метод</th>
+                  <th>Итого издержки</th>
+                  <th>Штраф опозданий</th>
+                  <th>Переналадки</th>
+                  <th>Горизонт (Makespan)</th>
+                  <th>Опоздавших</th>
+                  <th>В срок %</th>
+                  <th>Время</th>
                 </tr>
               </thead>
               <tbody id="benchmark-tbody"></tbody>
@@ -333,26 +339,101 @@
         </div>
       </section>
 
-      <!-- TAB 3: DATA TABLES & SPREADSHEET UPLOAD -->
+      <!-- ВКЛАДКА 3: ТАБЛИЦЫ, EXCEL И ВВОД ДАННЫХ -->
       <section id="tab-tables" class="tab-panel">
         <div class="panel upload-dropzone" id="dropzone">
           <div class="dropzone-inner">
             <div class="dropzone-icon">⇪</div>
             <div>
-              <h3>Drop CSV, Excel (.xlsx) or JSON Production Tables Here</h3>
+              <h3>
+                Перетащите сюда Excel (.xlsx), CSV или JSON с заказами вашего
+                завода
+              </h3>
               <p class="panel-sub">
-                Supports multi-sheet workbooks (Jobs, Machines, SetupRules,
-                Materials) or simple single-sheet order lists with EN/RU
-                columns.
+                Понимает многолистовые книги (Jobs, Machines, SetupRules,
+                Materials) и обычные таблицы с русскими заголовками (код, товар,
+                длительность, дедлайн, линии).
               </p>
             </div>
             <div class="dropzone-actions">
+              <button id="btn-open-paste" class="btn btn-secondary">
+                Вставить из Excel (Ctrl+V)
+              </button>
               <button id="btn-download-template" class="btn btn-secondary">
-                Download Editable .XLSX Template
+                Скачать шаблон .XLSX
               </button>
               <button id="btn-save-dataset" class="btn btn-primary">
-                Save Table Edits & Re-Pack
+                Сохранить правки и переупаковать
               </button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Экономические веса оптимизации -->
+        <div class="panel">
+          <div class="panel-head">
+            <div>
+              <h3>Экономическая модель издержек (что минимизируем)</h3>
+              <p class="panel-sub">
+                Настройте веса, чтобы подстроить алгоритм под приоритеты
+                конкретного производства
+              </p>
+            </div>
+          </div>
+          <div class="weights-grid">
+            <div class="control-group">
+              <label for="w-makespan">Цена часа горизонта (₽/ч)</label>
+              <input
+                id="w-makespan"
+                class="ctrl-input small mono"
+                type="number"
+                step="100"
+              />
+            </div>
+            <div class="control-group">
+              <label for="w-tardiness">Коэфф. штрафа за срыв срока</label>
+              <input
+                id="w-tardiness"
+                class="ctrl-input small mono"
+                type="number"
+                step="0.1"
+              />
+            </div>
+            <div class="control-group">
+              <label for="w-setup">Коэфф. стоимости переналадок</label>
+              <input
+                id="w-setup"
+                class="ctrl-input small mono"
+                type="number"
+                step="0.1"
+              />
+            </div>
+            <div class="control-group">
+              <label for="w-run">Коэфф. работы линий</label>
+              <input
+                id="w-run"
+                class="ctrl-input small mono"
+                type="number"
+                step="0.1"
+              />
+            </div>
+            <div class="control-group">
+              <label for="w-overtime">Коэфф. сверхурочных</label>
+              <input
+                id="w-overtime"
+                class="ctrl-input small mono"
+                type="number"
+                step="0.1"
+              />
+            </div>
+            <div class="control-group">
+              <label for="w-stockout">Штраф за дефицит сырья (₽/ед.)</label>
+              <input
+                id="w-stockout"
+                class="ctrl-input small mono"
+                type="number"
+                step="1000"
+              />
             </div>
           </div>
         </div>
@@ -361,56 +442,56 @@
           <div class="panel-head">
             <div class="subtabs">
               <button class="subtab-btn active" data-subtab="jobs">
-                Orders / Jobs
+                Заказы / Партии
               </button>
               <button class="subtab-btn" data-subtab="machines">
-                Lines / Machines
+                Линии / Станки
               </button>
               <button class="subtab-btn" data-subtab="setups">
-                Setup Matrix
+                Матрица переналадок
               </button>
               <button class="subtab-btn" data-subtab="materials">
-                Materials (BOM)
+                Сырьё и поставки (BOM)
               </button>
             </div>
             <button id="btn-add-row" class="btn btn-ghost small">
-              + Add Row
+              + Добавить строку
             </button>
           </div>
           <div id="editor-table-wrap" class="table-scroll tall"></div>
         </div>
       </section>
 
-      <!-- TAB 4: NEUROSCHEDULE AI LAB -->
+      <!-- ВКЛАДКА 4: НЕЙРОСЕТЬ -->
       <section id="tab-neural" class="tab-panel">
         <div class="two-col">
           <div class="panel">
             <div class="panel-head">
               <div>
-                <h3>NeuroSchedule MLP Policy</h3>
+                <h3>Нейросеть NeuroSchedule MLP</h3>
                 <p class="panel-sub" id="neural-arch-label">
                   Residual MLP (14 → 48 → 48 → 2) • GELU • AdamW
                 </p>
               </div>
               <button id="btn-train-neural" class="btn btn-primary">
-                Train / Distill Neural Policy
+                Дообучить нейросеть
               </button>
             </div>
             <div class="neural-stats-grid">
               <div class="mini-stat">
-                <span>Trained Epochs</span>
+                <span>Эпох обучения</span>
                 <strong id="nn-epochs" class="mono">—</strong>
               </div>
               <div class="mini-stat">
-                <span>Samples Seen</span>
+                <span>Примеров в памяти</span>
                 <strong id="nn-samples" class="mono">—</strong>
               </div>
               <div class="mini-stat">
-                <span>Validation Loss</span>
+                <span>Ошибка на валидации</span>
                 <strong id="nn-valloss" class="mono">—</strong>
               </div>
               <div class="mini-stat">
-                <span>Policy Uplift vs EDD</span>
+                <span>Прирост vs EDD</span>
                 <strong id="nn-uplift" class="mono text-emerald">—</strong>
               </div>
             </div>
@@ -420,10 +501,10 @@
           <div class="panel">
             <div class="panel-head">
               <div>
-                <h3>14-Feature Structural Importance</h3>
+                <h3>Важность 14 структурных признаков</h3>
                 <p class="panel-sub">
-                  Learned input sensitivity across schedule contention, slack &
-                  setup centrality
+                  На что нейросеть сильнее всего опирается при прогнозе узких
+                  мест и приоритетов
                 </p>
               </div>
             </div>
@@ -434,10 +515,10 @@
         <div class="panel">
           <div class="panel-head">
             <div>
-              <h3>Neural Bottleneck & Delay Risk Radar</h3>
+              <h3>Радар рисков срыва сроков (прогноз ИИ до запуска поиска)</h3>
               <p class="panel-sub">
-                Orders ranked by NeuroSchedule predicted contention & lateness
-                risk before search
+                Заказы, отсортированные по предсказанной вероятности стать
+                «узким горлышком»
               </p>
             </div>
           </div>
@@ -445,10 +526,10 @@
             <table class="data-table">
               <thead>
                 <tr>
-                  <th>Job ID</th>
-                  <th>Neural Priority Score</th>
-                  <th>Predicted Delay Risk</th>
-                  <th>Risk Assessment</th>
+                  <th>Код заказа</th>
+                  <th>Нейро-приоритет</th>
+                  <th>Прогноз риска срыва</th>
+                  <th>Вердикт ИИ</th>
                 </tr>
               </thead>
               <tbody id="neural-radar-tbody"></tbody>
@@ -457,6 +538,57 @@
         </div>
       </section>
     </main>
+
+    <!-- Модалка вставки таблицы из Excel -->
+    <div id="paste-modal" class="modal-backdrop hidden">
+      <div class="modal-card">
+        <div class="panel-head">
+          <div>
+            <h3>Вставить таблицу прямо из Excel / Google Таблиц</h3>
+            <p class="panel-sub">
+              Скопируйте строки с шапкой в Excel (`Ctrl+C`) и вставьте ниже
+              (`Ctrl+V`). Поддерживаются разделители Tab, `;` и `,`.
+            </p>
+          </div>
+          <button id="btn-close-paste" class="btn btn-ghost small">
+            Закрыть
+          </button>
+        </div>
+        <div class="control-group" style="margin-bottom: 10px">
+          <label for="paste-name">Название нового сценария</label>
+          <input
+            id="paste-name"
+            class="ctrl-input"
+            type="text"
+            placeholder="Например: Цех №2 — План на неделю"
+          />
+        </div>
+        <textarea
+          id="paste-textarea"
+          class="paste-area mono"
+          rows="10"
+          placeholder="код	товар	семейство	длительность	дедлайн	приоритет	линии
+З-101	Кефир 2.5%	БЕЛОЕ	45	180	25000	ЛИНИЯ-1,ЛИНИЯ-2
+З-102	Йогурт Клубника	ЯГОДЫ	60	220	18000	ЛИНИЯ-2
+З-103	Мусс Шоколад	ШОКОЛАД	50	150	35000	"
+        ></textarea>
+        <div
+          style="
+            display: flex;
+            justify-content: flex-end;
+            gap: 10px;
+            margin-top: 12px;
+          "
+        >
+          <button id="btn-paste-demo" class="btn btn-ghost">
+            Подставить пример
+          </button>
+          <button id="btn-paste-submit" class="btn btn-primary">
+            Импортировать и упаковать
+          </button>
+        </div>
+      </div>
+    </div>
 
     <div id="gantt-tooltip" class="tooltip hidden"></div>
     <div id="toast-container" class="toast-container"></div>
