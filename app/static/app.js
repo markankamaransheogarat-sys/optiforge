@@ -2367,13 +2367,18 @@ async function solveUniversal() {
 async function saveUniversalModel() {
   syncUniversalModelFromInputs();
   $("univ-status-bar").textContent = "Сохранение и расчёт сценария...";
+  const payload = { ...state.universalModel };
+  if (payload.id && payload.version_num) {
+    payload.expected_version = payload.version_num;
+  }
   try {
     const data = await apiFetch("/api/universal/models?solve_now=true", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(state.universalModel),
+      body: JSON.stringify(payload),
     });
     state.universalModel = data.model;
+    renderUniversalEditor();
     if (data.result) renderUniversalResult(data.result);
     await loadUniversalScenarios(data.model.id);
     await loadScriptLogs();

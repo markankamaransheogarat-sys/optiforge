@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from contextlib import asynccontextmanager
+import asyncio
+from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 
 from fastapi import FastAPI, Request
@@ -42,7 +43,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.repo = repo
         app.state.policy = policy
         app.state.job_manager = job_manager
-        yield
+
+        from app.integrations.pipelines import run_scheduler_loop
+
+        sched_task = asyncio.create_task(run_scheduler_loop(app.state))
+        try:
+            yield
+        finally:
+            sched_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await sched_task
 
     app = FastAPI(
         title="OptiForge Cloud IBP & Neural-Heuristic Engine",

@@ -2256,6 +2256,7 @@
               "
             >
               <span id="hc-res-status" class="tag tag-ok mono">OPTIMAL</span>
+              <span id="hc-version-badge" class="tag tag-neutral mono">v1</span>
               <strong id="hc-res-obj" class="mono"></strong>
               <span
                 id="hc-res-meta"
@@ -2355,6 +2356,47 @@
                   </table>
                 </div>
               </div>
+            </div>
+
+            <div
+              style="
+                margin-top: 12px;
+                border-top: 1px solid var(--border);
+                padding-top: 10px;
+              "
+            >
+              <strong style="font-size: 12.5px"
+                >💬 Комментарии команды и @упоминания по кубу / ячейке</strong
+              >
+              <div
+                style="display: flex; gap: 6px; margin: 6px 0; flex-wrap: wrap"
+              >
+                <input
+                  id="hc-comment-cell"
+                  class="ctrl-input small mono"
+                  style="width: 170px"
+                  placeholder="Ячейка (опц. М2|Урал)"
+                />
+                <input
+                  id="hc-comment-input"
+                  class="ctrl-input small"
+                  style="flex: 1; min-width: 200px"
+                  placeholder="Комментарий, например: @cfo согласуйте лимит кэша в М2"
+                />
+                <button id="btn-hc-comment-add" class="btn btn-charcoal small">
+                  Добавить
+                </button>
+              </div>
+              <div
+                id="hc-comments-list"
+                style="
+                  display: flex;
+                  flex-direction: column;
+                  gap: 4px;
+                  max-height: 140px;
+                  overflow: auto;
+                "
+              ></div>
             </div>
           </div>
         </div>
@@ -2796,12 +2838,42 @@ SELECT id, sku, family, base_duration_min, due_min, priority_weight, allowed_mac
             />
           </div>
         </div>
-        <div style="display: flex; gap: 8px; margin-bottom: 10px">
+        <div class="two-col" style="margin-bottom: 8px">
+          <div class="ctrl-grp">
+            <label for="erp-writeback-url"
+              >Write-Back Webhook URL (возврат плана в 1С/ERP, опц.)</label
+            >
+            <input
+              id="erp-writeback-url"
+              class="ctrl-input small mono"
+              placeholder="https://1c.company.ru/erp/hs/optiforge/plan"
+            />
+          </div>
+          <div class="ctrl-grp">
+            <label for="erp-interval-min"
+              >Интервал авто-синка (мин, 0 = ручной запуск)</label
+            >
+            <input
+              id="erp-interval-min"
+              type="number"
+              min="0"
+              max="1440"
+              class="ctrl-input small mono"
+              value="0"
+            />
+          </div>
+        </div>
+        <div
+          style="display: flex; gap: 8px; margin-bottom: 10px; flex-wrap: wrap"
+        >
           <button id="btn-erp-preview" class="btn btn-charcoal small">
             🔍 Предпросмотр и авто-маппинг колонок
           </button>
           <button id="btn-erp-import" class="btn btn-primary small" disabled>
             📥 Загрузить в активный воркспейс
+          </button>
+          <button id="btn-erp-save-pipe" class="btn btn-outline small">
+            ⏱ Сохранить авто-пайплайн (+ Write-Back)
           </button>
         </div>
         <div id="erp-preview-box" class="hidden">
@@ -2815,6 +2887,24 @@ SELECT id, sku, family, base_duration_min, due_min, priority_weight, allowed_mac
                 </tr>
               </thead>
               <tbody id="erp-map-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+        <div style="border-top: 1px solid var(--border); padding-top: 8px">
+          <strong style="font-size: 12px"
+            >Сохранённые регламентные пайплайны (Auto-Sync + Write-Back)</strong
+          >
+          <div class="table-wrap" style="max-height: 140px; margin-top: 4px">
+            <table class="grid-table">
+              <thead>
+                <tr>
+                  <th>Пайплайн</th>
+                  <th>Тип / Инт.</th>
+                  <th>Последний статус</th>
+                  <th></th>
+                </tr>
+              </thead>
+              <tbody id="erp-pipelines-tbody"></tbody>
             </table>
           </div>
         </div>

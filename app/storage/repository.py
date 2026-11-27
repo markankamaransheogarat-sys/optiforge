@@ -13,11 +13,12 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
-from app.domain.errors import DatasetValidationError, ResourceNotFoundError
+from app.domain.errors import DatasetValidationError, OptimisticLockError, ResourceNotFoundError
 from app.domain.models import DatasetSummary, OptimizationResult, ProblemDataset
 from app.universal.hypercube import HypercubeModel, HypercubeSolveResponse
 from app.universal.models import (
     AuditTrailEntry,
+    CommentEntry,
     UniversalModel,
     UniversalModelSummary,
     UniversalScenarioRecord,
@@ -195,6 +196,29 @@ class OptiForgeRepository:
                     error TEXT,
                     created_at TEXT NOT NULL,
                     finished_at TEXT
+                );
+
+                CREATE TABLE IF NOT EXISTS comments (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    workspace_id TEXT NOT NULL DEFAULT 'default',
+                    entity_type TEXT NOT NULL,
+                    entity_id TEXT NOT NULL,
+                    cell_key TEXT NOT NULL DEFAULT '',
+                    author TEXT NOT NULL,
+                    body TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS sync_pipelines (
+                    id TEXT PRIMARY KEY,
+                    workspace_id TEXT NOT NULL DEFAULT 'default',
+                    name TEXT NOT NULL,
+                    payload_json TEXT NOT NULL,
+                    last_run_at TEXT,
+                    last_status TEXT NOT NULL DEFAULT 'IDLE',
+                    last_summary TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
                 );
                 """
             )
@@ -485,12 +509,23 @@ class OptiForgeRepository:
                 "SELECT payload_json, created_at, last_result_json FROM universal_models WHERE id = ?",
                 (model_id,),
             ).fetchone()
-            if existing is not None and not bypass_lock:
+            next_version = 1
+            if existing is not None:
                 old_m = UniversalModel.model_validate_json(existing["payload_json"])
-                if old_m.workflow_status == "LOCKED":
+                if (
+                    model.expected_version is not None
+                    and model.expected_version != old_m.version_num
+                ):
+                    raise OptimisticLockError(
+                        f"Конфликт версий: модель «{old_m.name}» уже обновлена до v{old_m.version_num} (у вас v{model.expected_version}). Перезагрузите модель."
+                    )
+                if not bypass_lock and old_m.workflow_status == "LOCKED":
                     raise DatasetValidationError(
                         f"Модель '{old_m.name}' заморожена (LOCKED) пользователем '{old_m.locked_by or 'director'}'. Снимите блокировку перед правкой."
                     )
+                next_version = old_m.version_num + 1
+            saved = saved.model_copy(update={"version_num": next_version, "expected_version": None})
+            payload_json = saved.model_dump_json()
             created_at = existing["created_at"] if existing else now
             if res_json is None and existing is not None:
                 res_json = existing["last_result_json"]
@@ -606,6 +641,7 @@ class OptiForgeRepository:
                     version_tag=row["version_tag"],
                     workflow_status=m.workflow_status,
                     locked_by=m.locked_by,
+                    version_num=m.version_num,
                     name=row["name"],
                     description=row["description"],
                     sense=m.sense,
@@ -888,9 +924,18 @@ class OptiForgeRepository:
         res_json = last_result.model_dump_json() if last_result is not None else None
         with self._conn() as conn:
             existing = conn.execute(
-                "SELECT created_at, last_result_json FROM hypercubes WHERE id = ?",
+                "SELECT payload_json, created_at, last_result_json FROM hypercubes WHERE id = ?",
                 (cid,),
             ).fetchone()
+            next_version = 1
+            if existing is not None:
+                old_c = HypercubeModel.model_validate_json(existing["payload_json"])
+                if cube.expected_version is not None and cube.expected_version != old_c.version_num:
+                    raise OptimisticLockError(
+                        f"Конфликт версий: гиперкуб «{old_c.name}» уже обновлён до v{old_c.version_num} (у вас v{cube.expected_version}). Перезагрузите куб."
+                    )
+                next_version = old_c.version_num + 1
+            saved = saved.model_copy(update={"version_num": next_version, "expected_version": None})
             created_at = existing["created_at"] if existing else now
             if res_json is None and existing is not None:
                 res_json = existing["last_result_json"]
@@ -1090,6 +1135,180 @@ class OptiForgeRepository:
                 ).fetchall()
         return [dict(r) for r in rows]
 
+    # ---------- Collaboration Comments & Scheduled Sync Pipelines ----------
+
+    def add_comment(
+        self,
+        *,
+        workspace_id: str,
+        entity_type: str,
+        entity_id: str,
+        cell_key: str,
+        author: str,
+        body: str,
+    ) -> CommentEntry:
+        """Store a collaboration comment / @mention and log to audit trail."""
+        now = datetime.now(UTC).isoformat()
+        with self._conn() as conn:
+            cur = conn.execute(
+                """
+                INSERT INTO comments (workspace_id, entity_type, entity_id, cell_key, author, body, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (workspace_id, entity_type, entity_id, cell_key, author, body, now),
+            )
+            cid = int(cur.lastrowid or 0)
+            conn.execute(
+                """
+                INSERT INTO audit_trail (workspace_id, entity_type, entity_id, actor, action, field, old_value, new_value, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    workspace_id,
+                    entity_type,
+                    entity_id,
+                    author,
+                    "COMMENT",
+                    cell_key or entity_id,
+                    "—",
+                    body[:80],
+                    now,
+                ),
+            )
+        return CommentEntry(
+            id=cid,
+            workspace_id=workspace_id,
+            entity_type=entity_type,
+            entity_id=entity_id,
+            cell_key=cell_key,
+            author=author,
+            body=body,
+            created_at=now,
+        )
+
+    def list_comments(
+        self,
+        *,
+        workspace_id: str,
+        entity_type: str | None = None,
+        entity_id: str | None = None,
+        limit: int = 50,
+    ) -> list[CommentEntry]:
+        """List collaboration comments filtered by workspace and optional entity."""
+        with self._conn() as conn:
+            if entity_type and entity_id:
+                rows = conn.execute(
+                    """
+                    SELECT id, workspace_id, entity_type, entity_id, cell_key, author, body, created_at
+                    FROM comments
+                    WHERE workspace_id = ? AND entity_type = ? AND entity_id = ?
+                    ORDER BY id DESC LIMIT ?
+                    """,
+                    (workspace_id, entity_type, entity_id, limit),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    """
+                    SELECT id, workspace_id, entity_type, entity_id, cell_key, author, body, created_at
+                    FROM comments
+                    WHERE workspace_id = ?
+                    ORDER BY id DESC LIMIT ?
+                    """,
+                    (workspace_id, limit),
+                ).fetchall()
+        return [CommentEntry(**dict(r)) for r in rows]
+
+    def save_sync_pipeline(self, pipeline: dict[str, object]) -> dict[str, object]:
+        """Save or update a scheduled bi-directional ERP sync pipeline."""
+        now = datetime.now(UTC).isoformat()
+        pid = str(pipeline.get("id") or f"pipe-{uuid.uuid4().hex[:8]}")
+        ws = str(pipeline.get("workspace_id") or "default")
+        name = str(pipeline.get("name") or "Авто-синхронизация ERP")
+        payload = {**pipeline, "id": pid, "workspace_id": ws, "name": name}
+        with self._conn() as conn:
+            existing = conn.execute(
+                "SELECT created_at, last_run_at, last_status, last_summary FROM sync_pipelines WHERE id = ?",
+                (pid,),
+            ).fetchone()
+            created_at = existing["created_at"] if existing else now
+            last_run = existing["last_run_at"] if existing else None
+            last_st = existing["last_status"] if existing else "IDLE"
+            last_sum = existing["last_summary"] if existing else ""
+            conn.execute(
+                """
+                INSERT INTO sync_pipelines
+                (id, workspace_id, name, payload_json, last_run_at, last_status, last_summary, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    workspace_id=excluded.workspace_id,
+                    name=excluded.name,
+                    payload_json=excluded.payload_json,
+                    updated_at=excluded.updated_at
+                """,
+                (
+                    pid,
+                    ws,
+                    name,
+                    json.dumps(payload, ensure_ascii=False),
+                    last_run,
+                    last_st,
+                    last_sum,
+                    created_at,
+                    now,
+                ),
+            )
+        return {
+            **payload,
+            "last_run_at": last_run,
+            "last_status": last_st,
+            "last_summary": last_sum,
+        }
+
+    def list_sync_pipelines(self, workspace_id: str | None = None) -> list[dict[str, object]]:
+        """List saved bi-directional ERP sync pipelines."""
+        with self._conn() as conn:
+            if workspace_id is not None:
+                rows = conn.execute(
+                    "SELECT payload_json, last_run_at, last_status, last_summary FROM sync_pipelines WHERE workspace_id = ? ORDER BY updated_at DESC",
+                    (workspace_id,),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT payload_json, last_run_at, last_status, last_summary FROM sync_pipelines ORDER BY updated_at DESC"
+                ).fetchall()
+        out = []
+        for r in rows:
+            p = json.loads(r["payload_json"])
+            p["last_run_at"] = r["last_run_at"]
+            p["last_status"] = r["last_status"]
+            p["last_summary"] = r["last_summary"]
+            out.append(p)
+        return out
+
+    def get_sync_pipeline(self, pipeline_id: str) -> dict[str, object]:
+        """Fetch one sync pipeline by ID or raise ResourceNotFoundError."""
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT payload_json, last_run_at, last_status, last_summary FROM sync_pipelines WHERE id = ?",
+                (pipeline_id,),
+            ).fetchone()
+        if row is None:
+            raise ResourceNotFoundError(f"Пайплайн '{pipeline_id}' не найден")
+        p = json.loads(row["payload_json"])
+        p["last_run_at"] = row["last_run_at"]
+        p["last_status"] = row["last_status"]
+        p["last_summary"] = row["last_summary"]
+        return p
+
+    def update_sync_pipeline_status(self, pipeline_id: str, status: str, summary: str) -> None:
+        """Record execution result of an ERP sync pipeline run."""
+        now = datetime.now(UTC).isoformat()
+        with self._conn() as conn:
+            conn.execute(
+                "UPDATE sync_pipelines SET last_run_at = ?, last_status = ?, last_summary = ?, updated_at = ? WHERE id = ?",
+                (now, status, summary, now, pipeline_id),
+            )
+
     @staticmethod
     def get_postgres_migration_ddl() -> str:
         """Return PostgreSQL production SaaS migration DDL equivalent for OptiForge schema."""
@@ -1100,5 +1319,7 @@ class OptiForgeRepository:
             "CREATE TABLE IF NOT EXISTS hypercubes (id VARCHAR(64) PRIMARY KEY, workspace_id VARCHAR(64) NOT NULL DEFAULT 'default', name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', payload_json JSONB NOT NULL, last_result_json JSONB, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW());\n"
             "CREATE TABLE IF NOT EXISTS workspace_roles (username VARCHAR(128) NOT NULL, workspace_id VARCHAR(64) NOT NULL, role VARCHAR(32) NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), PRIMARY KEY(username, workspace_id));\n"
             "CREATE TABLE IF NOT EXISTS universal_jobs (job_id VARCHAR(64) PRIMARY KEY, workspace_id VARCHAR(64) NOT NULL DEFAULT 'default', kind VARCHAR(32) NOT NULL, status VARCHAR(32) NOT NULL, result_json JSONB, error TEXT, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), finished_at TIMESTAMPTZ);\n"
+            "CREATE TABLE IF NOT EXISTS comments (id BIGSERIAL PRIMARY KEY, workspace_id VARCHAR(64) NOT NULL DEFAULT 'default', entity_type VARCHAR(32) NOT NULL, entity_id VARCHAR(64) NOT NULL, cell_key TEXT NOT NULL DEFAULT '', author VARCHAR(128) NOT NULL, body TEXT NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW());\n"
+            "CREATE TABLE IF NOT EXISTS sync_pipelines (id VARCHAR(64) PRIMARY KEY, workspace_id VARCHAR(64) NOT NULL DEFAULT 'default', name TEXT NOT NULL, payload_json JSONB NOT NULL, last_run_at TIMESTAMPTZ, last_status VARCHAR(32) NOT NULL DEFAULT 'IDLE', last_summary TEXT NOT NULL DEFAULT '', created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW());\n"
             "CREATE TABLE IF NOT EXISTS audit_trail (id BIGSERIAL PRIMARY KEY, workspace_id VARCHAR(64) NOT NULL DEFAULT 'default', entity_type VARCHAR(32) NOT NULL, entity_id VARCHAR(64) NOT NULL, actor VARCHAR(128) NOT NULL, action VARCHAR(32) NOT NULL, field TEXT NOT NULL DEFAULT '', old_value TEXT NOT NULL DEFAULT '', new_value TEXT NOT NULL DEFAULT '', created_at TIMESTAMPTZ NOT NULL DEFAULT NOW());"
         )

@@ -180,6 +180,20 @@ def test_real_browser_e2e_cockpit_universal_bom_blackouts_gantt(tmp_path: Path) 
                 "document.querySelectorAll('#hc-saved-select option').length >= 2",
                 timeout=5000,
             )
+            assert page.inner_text("#hc-version-badge") == "v1"
+
+            page.fill("#hc-comment-cell", "М2|Урал")
+            page.fill("#hc-comment-input", "@cfo check buffer")
+            page.click("#btn-hc-comment-add")
+            page.wait_for_function(
+                "document.getElementById('hc-comments-list')?.textContent?.includes('@cfo check buffer')",
+                timeout=5000,
+            )
+            page.click("#btn-hc-save")
+            page.wait_for_function(
+                "document.getElementById('hc-version-badge')?.textContent === 'v2'",
+                timeout=5000,
+            )
 
             # 3d) AI Sheet -> Pareto Frontier Cost vs SLA chart
             page.click('.wb-tab[data-sheet="ai"]')

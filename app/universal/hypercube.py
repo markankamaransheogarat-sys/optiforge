@@ -88,6 +88,8 @@ class HypercubeModel(BaseModel):
 
     id: str | None = None
     workspace_id: str = Field(default="default", max_length=64)
+    version_num: int = Field(default=1, ge=1)
+    expected_version: int | None = None
     name: str = Field(default="Новый N-D Гиперкуб", min_length=1, max_length=160)
     description: str = Field(default="", max_length=500)
     sense: Literal["maximize", "minimize"] = "maximize"

@@ -41,3 +41,10 @@ class ResourceNotFoundError(OptiForgeError):
 
     status_code = 404
     code = "not_found"
+
+
+class OptimisticLockError(OptiForgeError):
+    """Raised on concurrent save when client's expected_version is stale."""
+
+    status_code = 409
+    code = "optimistic_lock_conflict"

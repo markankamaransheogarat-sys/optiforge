@@ -63,6 +63,8 @@ class UniversalModel(BaseModel):
     version_tag: str = Field(default="План", max_length=40)
     workflow_status: WorkflowStatus = "DRAFT"
     locked_by: str | None = None
+    version_num: int = Field(default=1, ge=1)
+    expected_version: int | None = None
     name: str = Field(default="Универсальная бизнес-модель", min_length=1, max_length=160)
     description: str = Field(default="", max_length=600)
     sense: Literal["maximize", "minimize"] = "maximize"
@@ -137,6 +139,7 @@ class UniversalModelSummary(BaseModel):
     version_tag: str
     workflow_status: str = "DRAFT"
     locked_by: str | None = None
+    version_num: int = 1
     name: str
     description: str
     sense: str
@@ -383,4 +386,26 @@ class AuditTrailEntry(BaseModel):
     field: str
     old_value: str
     new_value: str
+    created_at: str
+
+
+class CommentCreateRequest(BaseModel):
+    """Create a collaboration comment / @mention on a cell, hypercube, or universal model."""
+
+    entity_type: str = Field(..., min_length=1, max_length=32)
+    entity_id: str = Field(..., min_length=1, max_length=64)
+    cell_key: str = Field(default="", max_length=120)
+    body: str = Field(..., min_length=1, max_length=1200)
+
+
+class CommentEntry(BaseModel):
+    """Persisted collaboration comment record."""
+
+    id: int
+    workspace_id: str
+    entity_type: str
+    entity_id: str
+    cell_key: str
+    author: str
+    body: str
     created_at: str

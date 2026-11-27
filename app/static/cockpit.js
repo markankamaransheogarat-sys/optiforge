@@ -1025,16 +1025,19 @@
     );
     byId("btn-hc-save")?.addEventListener("click", () => solveHypercube(true));
     byId("btn-hc-solve-async")?.addEventListener("click", solveHypercubeAsync);
+    byId("btn-hc-comment-add")?.addEventListener("click", addCubeComment);
 
-    // ---------- 12. 1C:ERP / OData / SQL Field-Mapper Modal ----------
+    // ---------- 12. 1C:ERP / OData / SQL Field-Mapper & Pipelines ----------
     byId("menu-erp-open")?.addEventListener("click", () => {
       byId("erp-modal")?.classList.remove("hidden");
+      loadErpPipelines();
     });
     byId("btn-close-erp")?.addEventListener("click", () => {
       byId("erp-modal")?.classList.add("hidden");
     });
     byId("btn-erp-preview")?.addEventListener("click", previewErpSource);
     byId("btn-erp-import")?.addEventListener("click", importErpDataset);
+    byId("btn-erp-save-pipe")?.addEventListener("click", saveErpPipeline);
   }
 
   // ---------- Workspace Helpers ----------
@@ -1777,16 +1780,24 @@
     try {
       let res;
       if (persist) {
+        const payload = { ...activeCube };
+        if (payload.id && payload.version_num) {
+          payload.expected_version = payload.version_num;
+        }
         const out = await apiFetch("/api/hypercubes", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(activeCube),
+          body: JSON.stringify(payload),
         });
         activeCube = out.hypercube;
         res = out.result;
+        const vb = byId("hc-version-badge");
+        if (vb) vb.textContent = `v${activeCube.version_num || 1}`;
         await loadSavedHypercubes();
         await loadAuditTrail();
-        toast(`Гиперкуб «${activeCube.name}» сохранён в воркспейс`);
+        toast(
+          `Гиперкуб «${activeCube.name}» сохранён (v${activeCube.version_num || 1})`,
+        );
       } else {
         res = await apiFetch("/api/hypercubes/solve", {
           method: "POST",
@@ -1798,6 +1809,7 @@
         );
       }
       renderHypercubeResults(res);
+      await loadCubeComments();
     } catch (err) {
       toast(err.message, "err");
     }
@@ -1973,6 +1985,139 @@
       toast(
         `Импортировано из ERP: ${out.dataset.name} (${out.dataset.jobs.length} заказов)`,
       );
+    } catch (err) {
+      toast(err.message, "err");
+    }
+  }
+
+  // ---------- 13. Collaboration Comments & ERP Scheduled Pipelines ----------
+  async function loadCubeComments() {
+    const box = byId("hc-comments-list");
+    if (!box || !activeCube?.id) return;
+    try {
+      const rows = await apiFetch(
+        `/api/comments?entity_type=hypercube&entity_id=${encodeURIComponent(activeCube.id)}`,
+      );
+      if (!rows.length) {
+        box.innerHTML =
+          '<span class="muted" style="font-size:11.5px;">Комментариев пока нет.</span>';
+        return;
+      }
+      box.innerHTML = rows
+        .map(
+          (c) => `
+          <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:4px;padding:5px 8px;font-size:12px;">
+            <strong>${esc(c.author)}</strong>
+            ${c.cell_key ? `<span class="tag mono" style="font-size:10px">${esc(c.cell_key)}</span>` : ""}
+            <span class="muted mono" style="font-size:10.5px">${esc((c.created_at || "").slice(0, 16).replace("T", " "))}</span>:
+            <span>${esc(c.body)}</span>
+          </div>
+        `,
+        )
+        .join("");
+    } catch {
+      /* ignore */
+    }
+  }
+
+  async function addCubeComment() {
+    if (!activeCube?.id) {
+      return toast("Сначала сохраните гиперкуб в воркспейс", "err");
+    }
+    const body = byId("hc-comment-input")?.value.trim();
+    if (!body) return toast("Введите текст комментария", "err");
+    const cellKey = byId("hc-comment-cell")?.value.trim() || "";
+    try {
+      await apiFetch("/api/comments", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          entity_type: "hypercube",
+          entity_id: activeCube.id,
+          cell_key: cellKey,
+          body,
+        }),
+      });
+      byId("hc-comment-input").value = "";
+      await loadCubeComments();
+      await loadAuditTrail();
+      toast("Комментарий добавлен");
+    } catch (err) {
+      toast(err.message, "err");
+    }
+  }
+
+  async function loadErpPipelines() {
+    const tbody = byId("erp-pipelines-tbody");
+    if (!tbody) return;
+    try {
+      const pipes = await apiFetch("/api/integrations/pipelines");
+      if (!pipes.length) {
+        tbody.innerHTML =
+          '<tr><td colspan="4" class="muted">Пайплайны пока не настроены</td></tr>';
+        return;
+      }
+      tbody.innerHTML = pipes
+        .map(
+          (p) => `
+          <tr>
+            <td><strong>${esc(p.name)}</strong></td>
+            <td class="mono">${esc(p.source_type)} / ${p.interval_min || 0}м</td>
+            <td class="mono"><span class="tag ${p.last_status === "OK" ? "tag-ok" : "tag-neutral"}">${esc(p.last_status || "IDLE")}</span> ${esc((p.last_summary || "").slice(0, 48))}</td>
+            <td><button class="btn btn-primary small" data-run-pipe="${esc(p.id)}">▶ Sync + Write-Back</button></td>
+          </tr>
+        `,
+        )
+        .join("");
+      tbody.querySelectorAll("[data-run-pipe]").forEach((btn) =>
+        btn.addEventListener("click", async () => {
+          btn.disabled = true;
+          try {
+            const out = await apiFetch(
+              `/api/integrations/pipelines/${encodeURIComponent(btn.dataset.runPipe)}/run`,
+              { method: "POST" },
+            );
+            toast(`Пайплайн выполнен: ${out.summary}`);
+            await loadErpPipelines();
+            if (typeof loadDatasets === "function")
+              await loadDatasets(out.dataset_id);
+          } catch (err) {
+            toast(err.message, "err");
+          } finally {
+            btn.disabled = false;
+          }
+        }),
+      );
+    } catch {
+      /* ignore */
+    }
+  }
+
+  async function saveErpPipeline() {
+    const mapping = {};
+    document.querySelectorAll("[data-erp-col]").forEach((sel) => {
+      mapping[sel.dataset.erpCol] = sel.value;
+    });
+    try {
+      await apiFetch("/api/integrations/pipelines", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: byId("erp-dataset-name").value.trim() || "Авто-пайплайн ERP",
+          source_type: byId("erp-source-type").value,
+          url_or_dsn: byId("erp-url-dsn").value,
+          query: byId("erp-query").value,
+          auth_header: byId("erp-auth-hdr").value,
+          dataset_name:
+            byId("erp-dataset-name").value.trim() || "Авто-план ERP",
+          field_mapping: mapping,
+          auto_reoptimize: true,
+          writeback_url: byId("erp-writeback-url")?.value.trim() || "",
+          interval_min: Number(byId("erp-interval-min")?.value) || 0,
+        }),
+      });
+      await loadErpPipelines();
+      toast("Регламентный пайплайн сохранён");
     } catch (err) {
       toast(err.message, "err");
     }

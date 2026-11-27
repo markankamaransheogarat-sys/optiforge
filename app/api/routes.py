@@ -37,6 +37,7 @@ from app.integrations.connectors import (
     rows_dicts_to_problem_dataset,
     suggest_erp_column_mapping,
 )
+from app.integrations.pipelines import SyncPipelineCreate, execute_sync_pipeline
 from app.io.presets import get_preset_dataset, list_presets
 from app.io.spreadsheets import (
     build_dataset_from_mapping,
@@ -80,6 +81,8 @@ from app.universal.models import (
     BreakbackRequest,
     BreakbackResponse,
     CascadeMatrixResponse,
+    CommentCreateRequest,
+    CommentEntry,
     CopilotAnalyzeRequest,
     CopilotBuildRequest,
     CopilotMemoResponse,
@@ -1668,3 +1671,78 @@ async def import_erp_dataset(req: ErpImportDatasetRequest, request: Request) -> 
         errors=row_errors,
     )
     return {"dataset": saved, "rejected_rows": len(row_errors)}
+
+
+# --- Bi-Directional Scheduled ERP Sync Pipelines, Collaboration Comments & PG Sync ---
+
+
+@router.get("/integrations/pipelines")
+async def list_pipelines_endpoint(request: Request) -> list[dict[str, Any]]:
+    """List saved scheduled ERP sync + write-back pipelines in active workspace."""
+    _, repo, _, _ = _deps(request)
+    return repo.list_sync_pipelines(workspace_id=_workspace_id(request))
+
+
+@router.post("/integrations/pipelines")
+async def save_pipeline_endpoint(req: SyncPipelineCreate, request: Request) -> dict[str, Any]:
+    """Create or update a scheduled bi-directional ERP sync pipeline."""
+    _, repo, _, _ = _deps(request)
+    ws = _workspace_id(request)
+    payload = req.model_dump()
+    payload["workspace_id"] = ws
+    return repo.save_sync_pipeline(payload)
+
+
+@router.post("/integrations/pipelines/{pipeline_id}/run")
+async def run_pipeline_now_endpoint(pipeline_id: str, request: Request) -> dict[str, Any]:
+    """Execute ERP sync -> ALNS re-optimization -> Write-Back Webhook immediately."""
+    settings, repo, policy, _ = _deps(request)
+    actor = getattr(request.state, "actor_username", "planner@optiforge.local")
+    p = repo.get_sync_pipeline(pipeline_id)
+    return await execute_sync_pipeline(p, settings, repo, policy, actor=actor)
+
+
+@router.get("/comments")
+async def list_comments_endpoint(
+    request: Request,
+    entity_type: str | None = None,
+    entity_id: str | None = None,
+) -> list[CommentEntry]:
+    """List collaboration comments / @mentions in active workspace."""
+    _, repo, _, _ = _deps(request)
+    return repo.list_comments(
+        workspace_id=_workspace_id(request),
+        entity_type=entity_type,
+        entity_id=entity_id,
+    )
+
+
+@router.post("/comments")
+async def add_comment_endpoint(req: CommentCreateRequest, request: Request) -> CommentEntry:
+    """Append a collaboration comment / @mention onto a model, hypercube, or cell."""
+    _, repo, _, _ = _deps(request)
+    actor = getattr(request.state, "actor_username", "planner@optiforge.local")
+    return repo.add_comment(
+        workspace_id=_workspace_id(request),
+        entity_type=req.entity_type,
+        entity_id=req.entity_id,
+        cell_key=req.cell_key,
+        author=actor,
+        body=req.body,
+    )
+
+
+@router.post("/system/postgres-sync")
+async def sync_workspace_to_postgres_endpoint(request: Request) -> dict[str, Any]:
+    """Mirror active workspace datasets, universal models & hypercubes into PostgreSQL cluster."""
+    settings, repo, _, _ = _deps(request)
+    if not settings.database_url.startswith("postgres"):
+        raise HTTPException(
+            status_code=400,
+            detail="Задайте OPTIFORGE_DATABASE_URL=postgresql://... для кластерной репликации в PostgreSQL",
+        )
+    from app.storage.pg_adapter import mirror_workspace_to_postgres
+
+    return await mirror_workspace_to_postgres(
+        settings.database_url, repo, workspace_id=_workspace_id(request)
+    )
