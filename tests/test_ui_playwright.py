@@ -101,6 +101,11 @@ def test_real_browser_e2e_cockpit_universal_bom_blackouts_gantt(tmp_path: Path) 
             page.click("#btn-univ-save")
             page.wait_for_selector("#univ-scenarios-tbody tr", timeout=8000)
 
+            # Tornado parameter sensitivity (±20%) on the active feasible model before breakback locks LB=UB
+            page.click("#btn-univ-tornado")
+            page.wait_for_selector("#univ-tornado-wrap:not(.hidden) svg rect", timeout=8000)
+            assert page.locator("#univ-tornado-wrap svg rect").count() >= 1
+
             page.select_option("#univ-wf-select", "IN_REVIEW")
             page.click("#btn-univ-wf-set")
             page.wait_for_function(
@@ -206,6 +211,13 @@ def test_real_browser_e2e_cockpit_universal_bom_blackouts_gantt(tmp_path: Path) 
             page.wait_for_selector("#saas-modal:not(.hidden)", timeout=5000)
             assert "CREATE TABLE IF NOT EXISTS hypercubes" in page.inner_text("#saas-arch-info")
             page.click("#btn-close-saas")
+
+            # 3e) Data Quality Firewall modal & Live WebSocket status badge
+            assert "Live" in page.inner_text("#ws-live-badge")
+            page.click("#btn-dq-audit")
+            page.wait_for_selector("#dq-modal:not(.hidden)", timeout=5000)
+            assert "Score" in page.inner_text("#dq-score-badge")
+            page.click("#btn-close-dq")
 
             # 4) Verify D01.01 audit logs populated
             page.click('.wb-tab[data-sheet="d01"]')

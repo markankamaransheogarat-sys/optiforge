@@ -11,7 +11,8 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.api.jobs import OptimizationJobManager
-from app.api.routes import router
+from app.api.realtime import WorkspaceEventBus
+from app.api.routes import router, ws_router
 from app.config import Settings, get_settings
 from app.domain.errors import OptiForgeError
 from app.engine.neural import NeuroSchedulePolicy
@@ -43,6 +44,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.repo = repo
         app.state.policy = policy
         app.state.job_manager = job_manager
+        app.state.event_bus = WorkspaceEventBus()
 
         from app.integrations.pipelines import run_scheduler_loop
 
@@ -73,6 +75,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
 
     app.include_router(router)
+    app.include_router(ws_router)
 
     static_dir = Path(__file__).resolve().parent / "static"
     static_dir.mkdir(parents=True, exist_ok=True)

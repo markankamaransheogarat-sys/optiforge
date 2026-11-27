@@ -165,6 +165,12 @@
         <span class="sys-badge mono" id="auth-role-badge"
           >Роль: Гость/Лок.</span
         >
+        <span
+          class="sys-badge mono"
+          id="ws-live-badge"
+          title="Live WebSocket канал совместной работы"
+          >● Live</span
+        >
         <button
           id="btn-auth-open"
           class="btn btn-outline small"
@@ -251,6 +257,13 @@
         <button id="btn-run" class="btn btn-primary" disabled>
           Упаковать план
         </button>
+        <button
+          id="btn-dq-audit"
+          class="btn btn-outline small"
+          title="Data Quality Firewall: проверка аномалий и целостности модели перед расчётом"
+        >
+          🛡 Аудит данных
+        </button>
         <button id="btn-export-xlsx" class="btn btn-burgundy" disabled>
           Экспорт .XLSX
         </button>
@@ -301,6 +314,13 @@
               </button>
               <button id="btn-cockpit-refresh" class="btn btn-outline small">
                 Обновить сводку
+              </button>
+              <button
+                id="btn-board-pack"
+                class="btn btn-charcoal small"
+                title="Сформировать отчёт Совета Директоров (HTML / печать в PDF)"
+              >
+                📑 Board Pack (PDF)
               </button>
               <button id="btn-toggle-llm-cfg" class="btn btn-charcoal small">
                 ⚙ Настройки LLM / Ollama
@@ -1662,10 +1682,26 @@
               <h3>Оптимальное решение и анализ узких мест (Shadow Prices)</h3>
               <p class="card-sub" id="univ-res-sub">—</p>
             </div>
-            <button id="btn-univ-copilot" class="btn btn-charcoal small">
-              ИИ-разбор для директора
-            </button>
+            <div style="display: flex; gap: 6px; flex-wrap: wrap">
+              <button id="btn-univ-tornado" class="btn btn-outline small">
+                🌪 Торнадо (±20%)
+              </button>
+              <button id="btn-univ-copilot" class="btn btn-charcoal small">
+                ИИ-разбор для директора
+              </button>
+            </div>
           </div>
+          <div
+            id="univ-tornado-wrap"
+            class="hidden"
+            style="
+              margin-bottom: 12px;
+              border: 1px solid var(--border);
+              border-radius: 6px;
+              padding: 10px;
+              background: #f8fafc;
+            "
+          ></div>
           <div
             id="univ-copilot-memo"
             class="ai-brief-box hidden"
@@ -2942,6 +2978,48 @@ SELECT id, sku, family, base_duration_min, due_min, priority_weight, allowed_mac
             max-height: 360px;
           "
         ></pre>
+      </div>
+    </div>
+
+    <!-- Модалка Data Quality Firewall -->
+    <div id="dq-modal" class="modal-backdrop hidden">
+      <div class="modal-card wide">
+        <div class="card-head">
+          <div>
+            <h3>
+              🛡 Data Quality &amp; Anomaly Firewall (Превентивная проверка
+              данных)
+            </h3>
+            <p class="card-sub">
+              Аудит дедлайнов, циклов предшествования, BOM-дефицита сырья,
+              ссылок на линии и статистических выбросов.
+            </p>
+          </div>
+          <div style="display: flex; gap: 6px; align-items: center">
+            <span id="dq-score-badge" class="tag tag-neutral mono">—</span>
+            <button id="btn-dq-autofix" class="btn btn-primary small">
+              🔧 Автоисправление
+            </button>
+            <button id="btn-close-dq" class="btn btn-outline small">
+              ✕ Закрыть
+            </button>
+          </div>
+        </div>
+        <div id="dq-summary-box" class="muted" style="margin-bottom: 8px"></div>
+        <div class="table-wrap" style="max-height: 290px">
+          <table class="grid-table">
+            <thead>
+              <tr>
+                <th>Критичность</th>
+                <th>Код</th>
+                <th>Объект</th>
+                <th>Описание проблемы</th>
+                <th>Автофикс</th>
+              </tr>
+            </thead>
+            <tbody id="dq-issues-tbody"></tbody>
+          </table>
+        </div>
       </div>
     </div>
 

@@ -2307,6 +2307,7 @@ function renderUniversalResult(res) {
   $("univ-status-bar").textContent =
     `${res.status} • ${res.solver_engine} • Цель=${fmtCost(res.objective_value)} (${res.runtime_sec}с)`;
   $("univ-result-card").classList.remove("hidden");
+  $("univ-tornado-wrap")?.classList.add("hidden");
   $("univ-res-sub").textContent =
     `Решатель: ${res.solver_engine} • Статус: ${res.status} • Значение цели: ${fmtCost(res.objective_value)} • Время: ${res.runtime_sec}с`;
   $("univ-insights").innerHTML = res.bottleneck_insights

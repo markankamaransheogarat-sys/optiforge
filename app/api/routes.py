@@ -10,11 +10,23 @@ import time
 from pathlib import Path
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, Response, UploadFile
-from fastapi.responses import StreamingResponse
+from fastapi import (
+    APIRouter,
+    Depends,
+    File,
+    Form,
+    HTTPException,
+    Request,
+    Response,
+    UploadFile,
+    WebSocket,
+    WebSocketDisconnect,
+)
+from fastapi.responses import HTMLResponse, PlainTextResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from app.api.jobs import OptimizationJobManager, execute_optimization_sync
+from app.api.realtime import WorkspaceEventBus
 from app.config import Settings
 from app.domain.errors import OptiForgeError
 from app.domain.models import (
@@ -28,6 +40,7 @@ from app.domain.models import (
     SolverMethod,
 )
 from app.engine.compiled import compile_problem
+from app.engine.dq_firewall import DataQualityReport, audit_dataset_quality, autofix_dataset_quality
 from app.engine.montecarlo import run_monte_carlo_stress_test
 from app.engine.neural import NeuroSchedulePolicy, train_neural_policy
 from app.engine.pareto import ParetoFrontierResponse, compute_pareto_frontier
@@ -49,6 +62,7 @@ from app.io.spreadsheets import (
 )
 from app.olap.multicube import build_multicube_bundle
 from app.storage.repository import OptiForgeRepository
+from app.universal.board_pack import build_board_pack_html, build_board_pack_markdown
 from app.universal.cascade import (
     compare_universal_scenarios,
     get_persisted_ibp_links,
@@ -99,6 +113,11 @@ from app.universal.models import (
     WorkflowTransitionRequest,
 )
 from app.universal.onboarding import bootstrap_demo_holding
+from app.universal.sensitivity import (
+    SensitivityRequest,
+    SensitivityResponse,
+    analyze_universal_sensitivity,
+)
 from app.universal.solver import list_universal_templates, solve_universal_model
 
 
@@ -192,6 +211,15 @@ router = APIRouter(
     tags=["optiforge"],
     dependencies=[Depends(_verify_api_token)],
 )
+ws_router = APIRouter(tags=["realtime"])
+
+
+def _event_bus(app_owner: Any) -> WorkspaceEventBus:
+    bus = getattr(app_owner.app.state, "event_bus", None)
+    if bus is None:
+        bus = WorkspaceEventBus()
+        app_owner.app.state.event_bus = bus
+    return bus
 
 
 class NeuralTrainRequest(BaseModel):
@@ -980,6 +1008,16 @@ async def save_universal_model_endpoint(
         username=actor,
         summary=f"[{saved.domain_category}/{saved.version_tag}] переменных={len(saved.variables)}, правил={len(saved.constraints)}",
     )
+    await _event_bus(request).broadcast(
+        ws,
+        "model_saved",
+        {
+            "model_id": saved.id,
+            "name": saved.name,
+            "version_num": saved.version_num,
+            "actor": actor,
+        },
+    )
     return {"model": saved, "result": res}
 
 
@@ -1429,6 +1467,16 @@ async def save_and_solve_hypercube(
     saved = repo.save_hypercube(scoped, last_result=res, actor=actor)
     if res is not None and saved.id:
         res = res.model_copy(update={"cube_id": saved.id})
+    await _event_bus(request).broadcast(
+        ws,
+        "hypercube_saved",
+        {
+            "cube_id": saved.id,
+            "name": saved.name,
+            "version_num": saved.version_num,
+            "actor": actor,
+        },
+    )
     return {"hypercube": saved, "result": res}
 
 
@@ -1698,8 +1746,20 @@ async def run_pipeline_now_endpoint(pipeline_id: str, request: Request) -> dict[
     """Execute ERP sync -> ALNS re-optimization -> Write-Back Webhook immediately."""
     settings, repo, policy, _ = _deps(request)
     actor = getattr(request.state, "actor_username", "planner@optiforge.local")
+    ws = _workspace_id(request)
     p = repo.get_sync_pipeline(pipeline_id)
-    return await execute_sync_pipeline(p, settings, repo, policy, actor=actor)
+    out = await execute_sync_pipeline(p, settings, repo, policy, actor=actor)
+    await _event_bus(request).broadcast(
+        ws,
+        "erp_pipeline_run",
+        {
+            "pipeline_id": pipeline_id,
+            "pipeline_name": p.get("name", pipeline_id),
+            "summary": out.get("summary", ""),
+            "actor": actor,
+        },
+    )
+    return out
 
 
 @router.get("/comments")
@@ -1722,14 +1782,27 @@ async def add_comment_endpoint(req: CommentCreateRequest, request: Request) -> C
     """Append a collaboration comment / @mention onto a model, hypercube, or cell."""
     _, repo, _, _ = _deps(request)
     actor = getattr(request.state, "actor_username", "planner@optiforge.local")
-    return repo.add_comment(
-        workspace_id=_workspace_id(request),
+    ws = _workspace_id(request)
+    entry = repo.add_comment(
+        workspace_id=ws,
         entity_type=req.entity_type,
         entity_id=req.entity_id,
         cell_key=req.cell_key,
         author=actor,
         body=req.body,
     )
+    await _event_bus(request).broadcast(
+        ws,
+        "comment_added",
+        {
+            "entity_type": req.entity_type,
+            "entity_id": req.entity_id,
+            "cell_key": req.cell_key,
+            "author": actor,
+            "body": req.body[:120],
+        },
+    )
+    return entry
 
 
 @router.post("/system/postgres-sync")
@@ -1746,3 +1819,119 @@ async def sync_workspace_to_postgres_endpoint(request: Request) -> dict[str, Any
     return await mirror_workspace_to_postgres(
         settings.database_url, repo, workspace_id=_workspace_id(request)
     )
+
+
+# --- Pillar 5: Data Quality Firewall, Tornado Sensitivity, Executive Board Pack & WebSocket Hub ---
+
+
+@router.get("/datasets/{dataset_id}/dq-audit")
+async def dq_audit_endpoint(dataset_id: str, request: Request) -> DataQualityReport:
+    """Run pre-solve Data Quality & Anomaly Firewall diagnostics on an APS dataset."""
+    _, repo, _, _ = _deps(request)
+    ds = repo.get_dataset(dataset_id)
+    return audit_dataset_quality(ds)
+
+
+@router.post("/datasets/{dataset_id}/dq-autofix")
+async def dq_autofix_endpoint(dataset_id: str, request: Request) -> dict[str, Any]:
+    """Apply safe deterministic repairs to dataset anomalies and return new audit score."""
+    _, repo, _, _ = _deps(request)
+    ws = _workspace_id(request)
+    actor = getattr(request.state, "actor_username", "planner@optiforge.local")
+    ds = repo.get_dataset(dataset_id)
+    fixed_ds, fixes = autofix_dataset_quality(ds)
+    saved = repo.save_dataset(fixed_ds, workspace_id=ws) if fixes else ds
+    report = audit_dataset_quality(saved)
+    repo.record_script_log(
+        script_code="DQ_AUTOFIX",
+        script_name=f"Data Quality Auto-Fix ({saved.name})",
+        category="audit",
+        status="OK",
+        duration_sec=0.02,
+        rows_processed=len(fixes),
+        dataset_id=saved.id,
+        username=actor,
+        summary=f"Исправлено аномалий: {len(fixes)}, DQ Score: {report.score_pct}%",
+    )
+    return {"dataset": saved, "fixes_applied": fixes, "report": report}
+
+
+@router.post("/universal/sensitivity")
+async def universal_sensitivity_endpoint(
+    req: SensitivityRequest,
+    request: Request,
+) -> SensitivityResponse:
+    """Compute ranked Tornado ±pct parameter sensitivity across constraints & objective weights."""
+    _, repo, _, _ = _deps(request)
+    res = analyze_universal_sensitivity(req)
+    repo.record_script_log(
+        script_code="TORNADO_SWEEP",
+        script_name=f"Торнадо-анализ ({req.model.name}, ±{req.pct_swing:.0f}%)",
+        category="calc",
+        status="OK" if res.base_status in {"OPTIMAL", "FEASIBLE"} else "ERROR",
+        duration_sec=0.05,
+        rows_processed=len(res.drivers),
+        summary=f"База={res.base_objective:,.2f} | Топ-драйверов={len(res.drivers)}",
+    )
+    return res
+
+
+@router.get("/executive/board-pack")
+async def export_executive_board_pack(
+    request: Request,
+    format: str = "html",
+    download: bool = False,
+) -> Response:
+    """Export unified C-level Board Pack report as printable HTML (PDF-ready) or Markdown."""
+    _, repo, _, _ = _deps(request)
+    ws = _workspace_id(request)
+    if format.lower() in {"md", "markdown"}:
+        md = build_board_pack_markdown(repo, workspace_id=ws)
+        headers = (
+            {"Content-Disposition": f'attachment; filename="board_pack_{ws}.md"'}
+            if download
+            else {}
+        )
+        return PlainTextResponse(md, media_type="text/markdown; charset=utf-8", headers=headers)
+
+    html_doc = build_board_pack_html(repo, workspace_id=ws)
+    headers = (
+        {"Content-Disposition": f'attachment; filename="board_pack_{ws}.html"'} if download else {}
+    )
+    return HTMLResponse(html_doc, headers=headers)
+
+
+@ws_router.websocket("/ws/workspace")
+async def workspace_realtime_ws(
+    websocket: WebSocket,
+    workspace_id: str = "default",
+    token: str = "",
+) -> None:
+    """Live per-workspace collaboration & event notification WebSocket channel."""
+    settings = websocket.app.state.settings
+    clean_ws = "".join(c for c in workspace_id if c.isalnum() or c in ("_", "-"))[:64] or "default"
+
+    if settings.api_token or settings.require_auth:
+        is_session = bool(
+            token.startswith("sess.") and _verify_session_token(token, settings.session_secret)
+        )
+        is_api_tok = bool(
+            settings.api_token and token and hmac.compare_digest(token, settings.api_token)
+        )
+        if not (is_session or is_api_tok):
+            await websocket.close(code=4401)
+            return
+
+    bus = _event_bus(websocket)
+    count = await bus.connect(websocket, clean_ws)
+    await bus.broadcast(clean_ws, "presence", {"presence_count": count})
+    try:
+        while True:
+            msg = await websocket.receive_text()
+            if msg == "ping":
+                await websocket.send_json(
+                    {"type": "pong", "presence_count": bus.presence_count(clean_ws)}
+                )
+    except WebSocketDisconnect:
+        rem = await bus.disconnect(websocket, clean_ws)
+        await bus.broadcast(clean_ws, "presence", {"presence_count": rem})

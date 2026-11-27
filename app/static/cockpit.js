@@ -806,6 +806,7 @@
       await loadAuditTrail();
       await loadSavedHypercubes();
       await loadArchCanvas();
+      connectWorkspaceRealtimeWs();
     });
 
     byId("btn-ws-new")?.addEventListener("click", async () => {
@@ -1038,6 +1039,16 @@
     byId("btn-erp-preview")?.addEventListener("click", previewErpSource);
     byId("btn-erp-import")?.addEventListener("click", importErpDataset);
     byId("btn-erp-save-pipe")?.addEventListener("click", saveErpPipeline);
+
+    // ---------- 14. Board Pack, Tornado Sensitivity, DQ Firewall & Live WS ----------
+    byId("btn-board-pack")?.addEventListener("click", openExecutiveBoardPack);
+    byId("btn-univ-tornado")?.addEventListener("click", runUniversalTornado);
+    byId("btn-dq-audit")?.addEventListener("click", openDqAuditModal);
+    byId("btn-close-dq")?.addEventListener("click", () => {
+      byId("dq-modal")?.classList.add("hidden");
+    });
+    byId("btn-dq-autofix")?.addEventListener("click", runDqAutofix);
+    connectWorkspaceRealtimeWs();
   }
 
   // ---------- Workspace Helpers ----------
@@ -2120,6 +2131,233 @@
       toast("Регламентный пайплайн сохранён");
     } catch (err) {
       toast(err.message, "err");
+    }
+  }
+
+  // ---------- 14. Board Pack, Tornado Sensitivity, DQ Firewall & Live WS ----------
+  async function openExecutiveBoardPack() {
+    try {
+      const token = localStorage.getItem("optiforge_api_token") || "";
+      const ws = localStorage.getItem("optiforge_workspace_id") || "default";
+      const headers = { "X-Workspace-Id": ws };
+      if (token) headers.Authorization = `Bearer ${token}`;
+      const res = await fetch("/api/executive/board-pack?format=html", {
+        headers,
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const htmlText = await res.text();
+      const blob = new Blob([htmlText], { type: "text/html;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const win = window.open(url, "_blank");
+      if (!win) {
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = `optiforge_board_pack_${ws}.html`;
+        a.click();
+      }
+      toast("Executive Board Pack сформирован");
+    } catch (err) {
+      toast(err.message, "err");
+    }
+  }
+
+  async function runUniversalTornado() {
+    if (typeof syncUniversalModelFromInputs === "function") {
+      syncUniversalModelFromInputs();
+    }
+    const model = typeof state !== "undefined" ? state.universalModel : null;
+    if (!model || !model.variables?.length) {
+      return toast("Сначала загрузите или создайте бизнес-модель", "err");
+    }
+    try {
+      const res = await apiFetch("/api/universal/sensitivity", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ model, pct_swing: 20.0, top_n: 8 }),
+      });
+      const wrap = byId("univ-tornado-wrap");
+      if (!wrap) return;
+      wrap.classList.remove("hidden");
+      if (!res.drivers?.length) {
+        wrap.innerHTML = `<div class="muted" style="font-size:12px;">Нет чувствительных драйверов (базовый статус: ${esc(res.base_status)}).</div>`;
+        return;
+      }
+      const base = res.base_objective;
+      const maxDev = Math.max(
+        1e-6,
+        ...res.drivers.map((d) =>
+          Math.max(
+            d.low_objective !== null ? Math.abs(d.low_objective - base) : 0,
+            d.high_objective !== null ? Math.abs(d.high_objective - base) : 0,
+          ),
+        ),
+      );
+      const rowH = 26;
+      const svgH = 34 + res.drivers.length * rowH;
+      const cx = 420;
+      const halfW = 140;
+      const rowsSvg = res.drivers
+        .map((d, i) => {
+          const y = 24 + i * rowH;
+          const loDelta = d.low_objective !== null ? d.low_objective - base : 0;
+          const hiDelta =
+            d.high_objective !== null ? d.high_objective - base : 0;
+          const minDelta = Math.min(loDelta, hiDelta, 0);
+          const maxPos = Math.max(loDelta, hiDelta, 0);
+          const xL = cx + (minDelta / maxDev) * halfW;
+          const wL = Math.max(2, ((0 - minDelta) / maxDev) * halfW);
+          const wR = Math.max(2, (maxPos / maxDev) * halfW);
+          return `
+            <text x="6" y="${y + 13}" font-size="11" fill="#0f172a">${esc(d.name.slice(0, 34))}</text>
+            ${minDelta < -1e-6 ? `<rect x="${xL}" y="${y + 2}" width="${wL}" height="15" rx="3" fill="#dc2626" opacity="0.82"/>` : ""}
+            ${maxPos > 1e-6 ? `<rect x="${cx}" y="${y + 2}" width="${wR}" height="15" rx="3" fill="#059669" opacity="0.82"/>` : ""}
+            <text x="${cx + halfW + 10}" y="${y + 13}" font-size="10.5" font-family="JetBrains Mono, monospace" fill="#334155">Δ ${fmtCost(d.spread)}</text>
+          `;
+        })
+        .join("");
+
+      wrap.innerHTML = `
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+          <strong style="font-size:12.5px;">🌪 Торнадо-анализ чувствительности (±${res.pct_swing}% от базы ${fmtCost(base)})</strong>
+          <span class="muted mono" style="font-size:11px;">Красный = просадка | Зелёный = апсайд</span>
+        </div>
+        <svg viewBox="0 0 680 ${svgH}" style="width:100%;max-height:240px;display:block;">
+          <line x1="${cx}" y1="16" x2="${cx}" y2="${svgH - 4}" stroke="#475569" stroke-dasharray="3,3" stroke-width="1"/>
+          ${rowsSvg}
+        </svg>
+      `;
+      toast(`Торнадо-анализ готов: ${res.drivers.length} ключевых драйверов`);
+    } catch (err) {
+      toast(err.message, "err");
+    }
+  }
+
+  function renderDqReport(rep) {
+    const badge = byId("dq-score-badge");
+    const box = byId("dq-summary-box");
+    const tbody = byId("dq-issues-tbody");
+    const fixBtn = byId("btn-dq-autofix");
+    if (badge) {
+      badge.textContent = `${rep.status} • Score ${rep.score_pct}%`;
+      badge.className = `tag mono ${rep.status === "PASS" ? "tag-ok" : rep.status === "WARN" ? "tag-warn" : "tag-err"}`;
+    }
+    if (box) {
+      box.textContent = `Модель: «${rep.dataset_name}» • Проверок: ${rep.total_checks} • Критических: ${rep.critical_count} • Предупреждений: ${rep.warning_count} • Автоисправимых: ${rep.fixable_count}`;
+    }
+    if (fixBtn) fixBtn.disabled = rep.fixable_count === 0;
+    if (!tbody) return;
+    if (!rep.issues?.length) {
+      tbody.innerHTML =
+        '<tr><td colspan="5" class="text-ok" style="text-align:center;padding:12px;">Аномалий не обнаружено — данные полностью готовы к оптимизации!</td></tr>';
+      return;
+    }
+    tbody.innerHTML = rep.issues
+      .map(
+        (i) => `
+        <tr>
+          <td><span class="tag ${i.severity === "critical" ? "tag-err" : i.severity === "warning" ? "tag-warn" : "tag-neutral"}">${esc(i.severity.toUpperCase())}</span></td>
+          <td class="mono">${esc(i.code)}</td>
+          <td class="mono">${esc(i.entity_type)}:${esc(i.entity_id)}</td>
+          <td>${esc(i.message)}</td>
+          <td class="mono">${i.fixable ? "✓ Да" : "Ручной"}</td>
+        </tr>
+      `,
+      )
+      .join("");
+  }
+
+  async function openDqAuditModal() {
+    const dsId = typeof state !== "undefined" ? state.activeDataset?.id : null;
+    if (!dsId) {
+      return toast(
+        "Сначала выберите или загрузите производственный датасет",
+        "err",
+      );
+    }
+    try {
+      const rep = await apiFetch(
+        `/api/datasets/${encodeURIComponent(dsId)}/dq-audit`,
+      );
+      byId("dq-modal")?.classList.remove("hidden");
+      renderDqReport(rep);
+    } catch (err) {
+      toast(err.message, "err");
+    }
+  }
+
+  async function runDqAutofix() {
+    const dsId = typeof state !== "undefined" ? state.activeDataset?.id : null;
+    if (!dsId) return;
+    try {
+      const out = await apiFetch(
+        `/api/datasets/${encodeURIComponent(dsId)}/dq-autofix`,
+        { method: "POST" },
+      );
+      renderDqReport(out.report);
+      if (typeof loadDatasets === "function") await loadDatasets(dsId);
+      toast(
+        `Исправлено: ${out.fixes_applied.length} • Новый DQ Score: ${out.report.score_pct}%`,
+      );
+    } catch (err) {
+      toast(err.message, "err");
+    }
+  }
+
+  let liveWs = null;
+  let liveWsTimer = null;
+  function connectWorkspaceRealtimeWs() {
+    const badge = byId("ws-live-badge");
+    if (liveWsTimer) {
+      clearTimeout(liveWsTimer);
+      liveWsTimer = null;
+    }
+    if (liveWs) {
+      try {
+        liveWs.close();
+      } catch {
+        /* ignore */
+      }
+      liveWs = null;
+    }
+    if (typeof WebSocket === "undefined") return;
+    const proto = location.protocol === "https:" ? "wss:" : "ws:";
+    const wsId = localStorage.getItem("optiforge_workspace_id") || "default";
+    const token = localStorage.getItem("optiforge_api_token") || "";
+    const url = `${proto}//${location.host}/ws/workspace?workspace_id=${encodeURIComponent(wsId)}&token=${encodeURIComponent(token)}`;
+    try {
+      liveWs = new WebSocket(url);
+      liveWs.onopen = () => {
+        if (badge) badge.textContent = "● Live (1)";
+      };
+      liveWs.onmessage = (ev) => {
+        try {
+          const msg = JSON.parse(ev.data);
+          if (badge && typeof msg.presence_count === "number") {
+            badge.textContent = `● Live (${msg.presence_count})`;
+          }
+          if (msg.type === "model_saved") {
+            toast(
+              `Live: модель «${msg.name}» обновлена до v${msg.version_num}`,
+            );
+          } else if (msg.type === "hypercube_saved") {
+            toast(
+              `Live: гиперкуб «${msg.name}» сохранён (v${msg.version_num})`,
+            );
+          } else if (msg.type === "comment_added") {
+            toast(`Live: ${msg.author} — ${msg.body}`);
+          } else if (msg.type === "erp_pipeline_run") {
+            toast(`Live: ERP-пайплайн «${msg.pipeline_name}» завершён`);
+          }
+        } catch {
+          /* ignore */
+        }
+      };
+      liveWs.onclose = () => {
+        if (badge) badge.textContent = "○ Offline";
+        liveWsTimer = setTimeout(connectWorkspaceRealtimeWs, 8000);
+      };
+    } catch {
+      if (badge) badge.textContent = "○ Offline";
     }
   }
 
