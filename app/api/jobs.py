@@ -268,32 +268,62 @@ class OptimizationJobManager:
         fn: Any,
     ) -> dict[str, Any]:
         """Queue a heavy Universal MILP / Hypercube computation on the background worker pool."""
+        import json
         from datetime import UTC, datetime
 
         job_id = f"ujob-{uuid.uuid4().hex[:10]}"
+        created = datetime.now(UTC).isoformat()
         rec: dict[str, Any] = {
             "job_id": job_id,
             "kind": kind,
             "workspace_id": workspace_id,
             "status": "QUEUED",
-            "created_at": datetime.now(UTC).isoformat(),
+            "created_at": created,
             "finished_at": None,
             "result": None,
             "error": None,
         }
         self.universal_jobs[job_id] = rec
+        self.repo.save_universal_job(
+            job_id=job_id,
+            workspace_id=workspace_id,
+            kind=kind,
+            status="QUEUED",
+            created_at=created,
+        )
 
         async def _worker() -> None:
             rec["status"] = "RUNNING"
+            self.repo.save_universal_job(
+                job_id=job_id,
+                workspace_id=workspace_id,
+                kind=kind,
+                status="RUNNING",
+                created_at=created,
+            )
             try:
                 out = await asyncio.to_thread(fn)
-                rec["result"] = out.model_dump() if hasattr(out, "model_dump") else out
+                res_dict = out.model_dump() if hasattr(out, "model_dump") else out
+                rec["result"] = res_dict
                 rec["status"] = "COMPLETED"
             except Exception as exc:
                 rec["status"] = "FAILED"
                 rec["error"] = str(exc)
             finally:
-                rec["finished_at"] = datetime.now(UTC).isoformat()
+                fin = datetime.now(UTC).isoformat()
+                rec["finished_at"] = fin
+                self.repo.save_universal_job(
+                    job_id=job_id,
+                    workspace_id=workspace_id,
+                    kind=kind,
+                    status=rec["status"],
+                    result_json=json.dumps(rec["result"], ensure_ascii=False)
+                    if rec["result"] is not None
+                    else None,
+                    error=rec["error"],
+                    created_at=created,
+                    finished_at=fin,
+                )
 
         asyncio.create_task(_worker())
         return {
@@ -306,4 +336,7 @@ class OptimizationJobManager:
 
     def get_universal_job(self, job_id: str) -> dict[str, Any] | None:
         """Retrieve status & payload for a queued Universal / Hypercube worker job."""
-        return self.universal_jobs.get(job_id)
+        mem = self.universal_jobs.get(job_id)
+        if mem is not None:
+            return mem
+        return self.repo.get_universal_job(job_id)

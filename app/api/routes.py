@@ -64,13 +64,14 @@ from app.universal.driver_tree import (
     run_cascade_compare_matrix,
 )
 from app.universal.excel_io import (
+    export_hypercube_xlsx,
     export_universal_model_xlsx,
     import_universal_model_xlsx,
 )
 from app.universal.hypercube import (
     HypercubeModel,
     HypercubeSolveResponse,
-    compile_and_solve_hypercube,
+    compile_and_solve_hypercube_with_links,
     list_hypercube_presets,
 )
 from app.universal.models import (
@@ -93,6 +94,7 @@ from app.universal.models import (
     UniversalSolveResult,
     WorkflowTransitionRequest,
 )
+from app.universal.onboarding import bootstrap_demo_holding
 from app.universal.solver import list_universal_templates, solve_universal_model
 
 
@@ -154,6 +156,13 @@ async def _verify_api_token(request: Request) -> None:
         )
     elif settings.api_token or settings.require_auth:
         raise HTTPException(status_code=401, detail="Требуется авторизация (Bearer токен)")
+
+    # Apply per-workspace RBAC permission override when configured
+    repo_inst = getattr(request.app.state, "repo", None)
+    if repo_inst is not None and actor_user:
+        ws_override = repo_inst.get_workspace_role(actor_user, _workspace_id(request))
+        if ws_override is not None:
+            actor_role = ws_override
 
     request.state.actor_username = actor_user
     request.state.actor_role = actor_role
@@ -1364,9 +1373,9 @@ async def get_saved_hypercube(cube_id: str, request: Request) -> dict[str, Any]:
 async def solve_hypercube_endpoint(
     cube: HypercubeModel, request: Request
 ) -> HypercubeSolveResponse:
-    """Compile N-D multi-period rolling hypercube into sparse HiGHS model and solve."""
+    """Compile N-D multi-period rolling hypercube (resolving cross-cube links) and solve."""
     _, repo, _, _ = _deps(request)
-    res = compile_and_solve_hypercube(cube)
+    res = compile_and_solve_hypercube_with_links(cube, repo)
     repo.record_script_log(
         script_code="SOLVE_HYPERCUBE",
         script_name=f"Гиперкуб N-D ({cube.name})",
@@ -1377,6 +1386,20 @@ async def solve_hypercube_endpoint(
         summary=f"{res.solver_engine}, {len(res.slices)} срезов × {len(res.periods)} пер., цель={res.objective_value}",
     )
     return res
+
+
+@router.post("/hypercubes/export-xlsx")
+async def export_hypercube_xlsx_endpoint(cube: HypercubeModel, request: Request) -> Response:
+    """Solve (with cube links) and export N-D Hypercube + Hierarchy Rollups to .xlsx."""
+    _, repo, _, _ = _deps(request)
+    res = compile_and_solve_hypercube_with_links(cube, repo)
+    xlsx_bytes = export_hypercube_xlsx(cube, res)
+    fname = f"hypercube_{cube.id or 'export'}.xlsx"
+    return Response(
+        content=xlsx_bytes,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="{fname}"'},
+    )
 
 
 @router.post("/hypercubes")
@@ -1390,17 +1413,24 @@ async def save_and_solve_hypercube(
     actor = getattr(request.state, "actor_username", "planner@optiforge.local")
     ws = _workspace_id(request)
     scoped = cube.model_copy(update={"workspace_id": ws})
-    res = compile_and_solve_hypercube(scoped) if solve_now else None
+    res = compile_and_solve_hypercube_with_links(scoped, repo) if solve_now else None
     saved = repo.save_hypercube(scoped, last_result=res, actor=actor)
     if res is not None and saved.id:
         res = res.model_copy(update={"cube_id": saved.id})
     return {"hypercube": saved, "result": res}
 
 
+@router.get("/universal/jobs")
+async def list_universal_jobs_endpoint(request: Request) -> list[dict[str, Any]]:
+    """List persisted background worker jobs in current workspace."""
+    _, repo, _, _ = _deps(request)
+    return repo.list_universal_jobs(workspace_id=_workspace_id(request))
+
+
 @router.post("/universal/jobs")
 async def enqueue_universal_job(req: UniversalAsyncJobRequest, request: Request) -> dict[str, Any]:
     """Queue heavy Universal MILP or N-D Hypercube calculation in background worker pool."""
-    _, _, _, job_manager = _deps(request)
+    _, repo, _, job_manager = _deps(request)
     ws = _workspace_id(request)
     if req.kind == "hypercube":
         if req.hypercube is None:
@@ -1409,7 +1439,7 @@ async def enqueue_universal_job(req: UniversalAsyncJobRequest, request: Request)
         return job_manager.submit_universal_job(
             kind="hypercube",
             workspace_id=ws,
-            fn=lambda: compile_and_solve_hypercube(cube),
+            fn=lambda: compile_and_solve_hypercube_with_links(cube, repo),
         )
     if req.universal is None:
         raise HTTPException(status_code=422, detail="Укажите universal payload")
@@ -1450,10 +1480,46 @@ async def create_workspace_endpoint(
     return repo.create_workspace(req.id, req.name)
 
 
+class WorkspaceRoleAssignRequest(BaseModel):
+    """Assign tenant-scoped role override to a user."""
+
+    username: str = Field(..., min_length=2, max_length=64)
+    workspace_id: str = Field(default="default", min_length=1, max_length=64)
+    role: str = Field(..., pattern="^(director|analyst|viewer)$")
+
+
+@router.get("/auth/workspace-roles")
+async def list_ws_roles_endpoint(request: Request) -> list[dict[str, str]]:
+    """List per-workspace RBAC assignments."""
+    _, repo, _, _ = _deps(request)
+    return repo.list_workspace_roles(workspace_id=_workspace_id(request))
+
+
+@router.post("/auth/workspace-roles")
+async def set_ws_role_endpoint(req: WorkspaceRoleAssignRequest, request: Request) -> dict[str, str]:
+    """Set per-workspace RBAC role override (requires director role)."""
+    if getattr(request.state, "actor_role", "director") != "director":
+        raise HTTPException(
+            status_code=403, detail="Назначение прав по воркспейсам доступно только роли 'director'"
+        )
+    _, repo, _, _ = _deps(request)
+    return repo.set_workspace_role(req.username, req.workspace_id, req.role)
+
+
+@router.post("/onboarding/demo-holding")
+async def onboarding_demo_holding(request: Request) -> dict[str, Any]:
+    """1-Click Onboarding: spin up APS plant + S&OP/FP&A models + Linked N-D Hypercubes."""
+    _, repo, policy, _ = _deps(request)
+    ws = _workspace_id(request)
+    actor = getattr(request.state, "actor_username", "planner@optiforge.local")
+    return bootstrap_demo_holding(repo, policy, workspace_id=ws, actor=actor)
+
+
 @router.get("/system/architecture")
 async def get_system_architecture(request: Request) -> dict[str, Any]:
     """Expose enterprise SaaS architecture telemetry, Postgres migration DDL & SSO mode."""
     settings, repo, _, job_manager = _deps(request)
+    ws = _workspace_id(request)
     return {
         "storage_active": "postgresql"
         if settings.database_url.startswith("postgres")
@@ -1464,6 +1530,7 @@ async def get_system_architecture(request: Request) -> dict[str, Any]:
         "sso_header": settings.sso_trusted_header or None,
         "workspaces_count": len(repo.list_workspaces()),
         "queued_universal_jobs": len(job_manager.universal_jobs),
+        "persistent_jobs_count": len(repo.list_universal_jobs(workspace_id=ws, limit=100)),
         "max_workers": settings.max_workers,
     }
 

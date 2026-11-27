@@ -25,6 +25,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         repo = OptiForgeRepository(cfg.db_path)
+        if cfg.database_url.startswith("postgres"):
+            try:
+                from app.storage.pg_adapter import bootstrap_postgres_schema
+
+                app.state.pg_status = await bootstrap_postgres_schema(cfg.database_url)
+            except Exception as exc:
+                app.state.pg_status = {"connected": False, "error": str(exc)}
+        else:
+            app.state.pg_status = {"connected": False, "mode": "sqlite_wal"}
+
         policy = NeuroSchedulePolicy.load_or_create(cfg.neural_weights_path)
         job_manager = OptimizationJobManager(repo, policy)
 

@@ -59,9 +59,14 @@ def test_real_browser_e2e_cockpit_universal_bom_blackouts_gantt(tmp_path: Path) 
 
             page.goto(f"http://127.0.0.1:{port}/", wait_until="networkidle")
 
-            # 1) Executive Cockpit is visible with 7 domain signal cards
+            # 1) Executive Cockpit is visible with 7 domain signal cards + 1-click Demo Holding
             page.wait_for_selector("#cockpit-signals .signal-card", timeout=8000)
             assert page.locator("#cockpit-signals .signal-card").count() == 7
+            page.click("#btn-demo-holding")
+            page.wait_for_function(
+                "document.querySelectorAll('#dataset-select option').length >= 1",
+                timeout=10000,
+            )
 
             # Open IBP Link Editor & run end-to-end IBP cascade
             page.click("#btn-toggle-ibp-links")
@@ -166,6 +171,7 @@ def test_real_browser_e2e_cockpit_universal_bom_blackouts_gantt(tmp_path: Path) 
             page.wait_for_selector("#hc-results-box:not(.hidden)", timeout=8000)
             assert "OPTIMAL" in page.inner_text("#hc-res-status")
             assert page.locator("#hc-rollup-tbody tr").count() >= 3
+            assert page.locator("#hc-hierarchy-tbody tr").count() >= 4
             assert page.locator("#hc-cells-tbody tr").count() == 24
             assert page.locator("#hc-overrides-tbody tr").count() >= 1
             page.wait_for_function(

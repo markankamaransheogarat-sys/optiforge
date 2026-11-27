@@ -585,6 +585,36 @@
       loadDriverTree(false);
       loadAuditTrail();
     });
+    byId("btn-demo-holding")?.addEventListener("click", async () => {
+      const btn = byId("btn-demo-holding");
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = "Разворачиваю холдинг...";
+      }
+      try {
+        const rep = await apiFetch("/api/onboarding/demo-holding", {
+          method: "POST",
+        });
+        if (typeof loadDatasets === "function")
+          await loadDatasets(rep.dataset_id);
+        if (typeof loadCockpit === "function") await loadCockpit();
+        if (typeof loadUniversalModels === "function")
+          await loadUniversalModels();
+        await loadDriverTree(true);
+        await loadAuditTrail();
+        await loadSavedHypercubes();
+        toast(
+          `Демо-холдинг запущен: ${rep.hypercubes.length} связанных N-D куба + APS цех`,
+        );
+      } catch (err) {
+        toast(err.message, "err");
+      } finally {
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = "🚀 Демо-холдинг (1 клик)";
+        }
+      }
+    });
     document
       .querySelectorAll(
         '.wb-tab[data-sheet="cockpit"], .menu-trigger[data-jump="cockpit"]',
@@ -651,6 +681,24 @@
     byId("btn-auth-create-user")?.addEventListener("click", () =>
       doAuthAction("/api/auth/users", true),
     );
+    byId("btn-auth-ws-role")?.addEventListener("click", async () => {
+      const username = byId("auth-username").value.trim();
+      const role = byId("auth-role-select").value;
+      const ws = localStorage.getItem("optiforge_workspace_id") || "default";
+      if (!username) return toast("Введите логин пользователя", "err");
+      try {
+        const out = await apiFetch("/api/auth/workspace-roles", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ username, workspace_id: ws, role }),
+        });
+        toast(
+          `Назначено право ${out.role} для ${out.username} в контуре ${out.workspace_id}`,
+        );
+      } catch (err) {
+        toast(err.message, "err");
+      }
+    });
     byId("btn-auth-logout")?.addEventListener("click", async () => {
       localStorage.removeItem("optiforge_api_token");
       await refreshAuthStatus();
@@ -839,6 +887,22 @@
       renderHypercubeEditor();
     });
     byId("btn-hc-export-csv")?.addEventListener("click", exportHypercubeCsv);
+    byId("btn-hc-export-xlsx")?.addEventListener("click", exportHypercubeXlsx);
+    byId("btn-hc-add-link")?.addEventListener("click", () => {
+      if (!activeCube) return;
+      if (!activeCube.cube_links) activeCube.cube_links = [];
+      const firstM = activeCube.measures[0]?.id || "NET_OCF";
+      activeCube.cube_links.push({
+        source_cube_id: "cube_sop_rolling_6m",
+        source_measure_id: "MARGIN",
+        target_measure_id: firstM,
+        target_prefix: "VAL",
+        aggregation: "sum_per_period",
+        multiplier: 0.001,
+        offset: 0.0,
+      });
+      renderHypercubeEditor();
+    });
 
     byId("btn-hc-add-dim")?.addEventListener("click", () => {
       if (!activeCube) return;
@@ -1139,6 +1203,7 @@
             <td><input class="cell-edit mono" data-hd-i="${idx}" data-hd-f="id" value="${esc(d.id)}" /></td>
             <td><input class="cell-edit" data-hd-i="${idx}" data-hd-f="name" value="${esc(d.name)}" /></td>
             <td><input class="cell-edit" data-hd-i="${idx}" data-hd-f="members" value="${esc((d.members || []).join(", "))}" /></td>
+            <td><input class="cell-edit mono" data-hd-i="${idx}" data-hd-f="parent_map" value="${esc(JSON.stringify(d.parent_map || {}))}" placeholder='{"Москва":"ЦФО"}' /></td>
             <td><button class="btn btn-outline small" data-hd-del="${idx}">✕</button></td>
           </tr>
         `,
@@ -1153,6 +1218,12 @@
               .split(",")
               .map((s) => s.trim())
               .filter(Boolean);
+          } else if (f === "parent_map") {
+            try {
+              d.parent_map = JSON.parse(inp.value || "{}");
+            } catch {
+              toast("Некорректный JSON иерархии групп", "err");
+            }
           } else {
             d[f] = inp.value.trim();
           }
@@ -1327,6 +1398,55 @@
         }),
       );
     }
+
+    const lkTb = byId("hc-links-tbody");
+    if (lkTb) {
+      lkTb.innerHTML = (activeCube.cube_links || [])
+        .map(
+          (lk, idx) => `
+          <tr>
+            <td><input class="cell-edit mono" data-hl-i="${idx}" data-hl-f="source_cube_id" value="${esc(lk.source_cube_id)}" /></td>
+            <td style="display:flex;gap:3px;">
+              <input class="cell-edit mono" style="max-width:70px" data-hl-i="${idx}" data-hl-f="source_measure_id" value="${esc(lk.source_measure_id)}" />
+              <input class="cell-edit mono" style="max-width:70px" data-hl-i="${idx}" data-hl-f="target_measure_id" value="${esc(lk.target_measure_id)}" />
+            </td>
+            <td style="display:flex;gap:3px;">
+              <select class="cell-edit" style="min-width:52px" data-hl-i="${idx}" data-hl-f="target_prefix">
+                <option value="VAL" ${lk.target_prefix === "VAL" ? "selected" : ""}>VAL</option>
+                <option value="UB" ${lk.target_prefix === "UB" ? "selected" : ""}>UB</option>
+                <option value="LB" ${lk.target_prefix === "LB" ? "selected" : ""}>LB</option>
+                <option value="OBJ" ${lk.target_prefix === "OBJ" ? "selected" : ""}>OBJ</option>
+              </select>
+              <select class="cell-edit" data-hl-i="${idx}" data-hl-f="aggregation">
+                <option value="sum_per_period" ${lk.aggregation === "sum_per_period" ? "selected" : ""}>Σ период</option>
+                <option value="per_slice_period" ${lk.aggregation === "per_slice_period" ? "selected" : ""}>Ячейка</option>
+              </select>
+            </td>
+            <td style="display:flex;gap:3px;">
+              <input type="number" step="0.001" class="cell-edit mono" style="max-width:58px" data-hl-i="${idx}" data-hl-f="multiplier" value="${lk.multiplier}" />
+              <input type="number" step="0.1" class="cell-edit mono" style="max-width:52px" data-hl-i="${idx}" data-hl-f="offset" value="${lk.offset}" />
+            </td>
+            <td><button class="btn btn-outline small" data-hl-del="${idx}">✕</button></td>
+          </tr>
+        `,
+        )
+        .join("");
+      lkTb.querySelectorAll("input,select").forEach((inp) =>
+        inp.addEventListener("change", () => {
+          const lk = activeCube.cube_links[Number(inp.dataset.hlI)];
+          const f = inp.dataset.hlF;
+          if (f === "multiplier" || f === "offset")
+            lk[f] = Number(inp.value) || 0;
+          else lk[f] = inp.value.trim();
+        }),
+      );
+      lkTb.querySelectorAll("[data-hl-del]").forEach((btn) =>
+        btn.addEventListener("click", () => {
+          activeCube.cube_links.splice(Number(btn.dataset.hlDel), 1);
+          renderHypercubeEditor();
+        }),
+      );
+    }
   }
 
   function renderHypercubeResults(res) {
@@ -1340,10 +1460,34 @@
       st.className = `tag ${res.status === "OPTIMAL" ? "tag-ok" : "tag-warn"} mono`;
     }
     byId("hc-res-obj").textContent = `Цель: ${fmtCost(res.objective_value)}`;
+    const linkInfo =
+      res.applied_cube_links && res.applied_cube_links.length
+        ? ` • Связи: ${res.applied_cube_links.length}`
+        : "";
     byId("hc-res-meta").textContent =
-      `${res.solver_engine} • ${res.total_variables} перем. × ${res.total_constraints} огранич. • ${Math.round((res.runtime_sec || 0) * 1000)} мс`;
+      `${res.solver_engine} • ${res.total_variables} перем. × ${res.total_constraints} огранич. • ${Math.round((res.runtime_sec || 0) * 1000)} мс${linkInfo}`;
 
     const measures = activeCube?.measures || [];
+    const hh = byId("hc-hierarchy-head");
+    const hb = byId("hc-hierarchy-tbody");
+    if (hh && hb) {
+      const mIds = measures.map((m) => m.id);
+      hh.innerHTML = `<tr><th>Измерение</th><th>Родительская группа</th>${mIds.map((id) => `<th class="mono">${esc(id)}</th>`).join("")}</tr>`;
+      hb.innerHTML =
+        res.hierarchy_rollups && res.hierarchy_rollups.length
+          ? res.hierarchy_rollups
+              .map(
+                (hr) => `
+                <tr>
+                  <td class="muted">${esc(hr.dimension)}</td>
+                  <td><strong>${esc(hr.parent_group)}</strong></td>
+                  ${mIds.map((id) => `<td class="mono">${fmtCost(hr[id])}</td>`).join("")}
+                </tr>
+              `,
+              )
+              .join("")
+          : '<tr><td colspan="6" class="muted">Добавьте parent_map (JSON) в Измерения для сворачивания групп</td></tr>';
+    }
     const rh = byId("hc-rollup-head");
     const rb = byId("hc-rollup-tbody");
     if (rh && rb) {
@@ -1438,6 +1582,36 @@
     a.click();
     URL.revokeObjectURL(url);
     toast("Выгрузка Hypercube в CSV готова");
+  }
+
+  async function exportHypercubeXlsx() {
+    if (!activeCube) return;
+    syncCubeHeaderFromDom();
+    try {
+      const token = localStorage.getItem("optiforge_api_token") || "";
+      const ws = localStorage.getItem("optiforge_workspace_id") || "default";
+      const headers = {
+        "Content-Type": "application/json",
+        "X-Workspace-Id": ws,
+      };
+      if (token) headers.Authorization = `Bearer ${token}`;
+      const res = await fetch("/api/hypercubes/export-xlsx", {
+        method: "POST",
+        headers,
+        body: JSON.stringify(activeCube),
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `${activeCube.id || "hypercube"}.xlsx`;
+      a.click();
+      URL.revokeObjectURL(url);
+      toast("Выгрузка Hypercube (.XLSX) готова");
+    } catch (err) {
+      toast(err.message, "err");
+    }
   }
 
   async function solveHypercubeAsync() {

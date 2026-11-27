@@ -296,6 +296,9 @@
                 >Проверка...</span
               >
               <span id="cockpit-gain-badge" class="tag tag-ok mono">—</span>
+              <button id="btn-demo-holding" class="btn btn-primary small">
+                🚀 Демо-холдинг (1 клик)
+              </button>
               <button id="btn-cockpit-refresh" class="btn btn-outline small">
                 Обновить сводку
               </button>
@@ -2023,6 +2026,7 @@
                       <th>ID</th>
                       <th>Название</th>
                       <th>Элементы (через запятую)</th>
+                      <th>Иерархия групп (JSON)</th>
                       <th></th>
                     </tr>
                   </thead>
@@ -2099,36 +2103,70 @@
             </div>
           </div>
 
-          <div style="margin-bottom: 12px">
-            <div
-              style="
-                display: flex;
-                justify-content: space-between;
-                align-items: center;
-                margin-bottom: 6px;
-              "
-            >
-              <strong style="font-size: 12.5px"
-                >Точечные исключения ячеек (Cell Overrides: VAL / OBJ / LB /
-                UB)</strong
+          <div class="two-col" style="margin-bottom: 12px">
+            <div>
+              <div
+                style="
+                  display: flex;
+                  justify-content: space-between;
+                  align-items: center;
+                  margin-bottom: 6px;
+                "
               >
-              <button id="btn-hc-add-override" class="btn btn-outline small">
-                + Ячейка
-              </button>
+                <strong style="font-size: 12.5px"
+                  >Точечные исключения ячеек (Cell Overrides)</strong
+                >
+                <button id="btn-hc-add-override" class="btn btn-outline small">
+                  + Ячейка
+                </button>
+              </div>
+              <div class="table-wrap" style="max-height: 150px">
+                <table class="grid-table">
+                  <thead>
+                    <tr>
+                      <th>
+                        Ключ ячейки (<span class="mono">ТИП|ПОКАЗ|СРЕЗ|ПЕР</span
+                        >)
+                      </th>
+                      <th>Значение</th>
+                      <th></th>
+                    </tr>
+                  </thead>
+                  <tbody id="hc-overrides-tbody"></tbody>
+                </table>
+              </div>
             </div>
-            <div class="table-wrap" style="max-height: 150px">
-              <table class="grid-table">
-                <thead>
-                  <tr>
-                    <th>
-                      Ключ ячейки (<span class="mono">ТИП|ПОКАЗ|СРЕЗ|ПЕР</span>)
-                    </th>
-                    <th>Значение</th>
-                    <th></th>
-                  </tr>
-                </thead>
-                <tbody id="hc-overrides-tbody"></tbody>
-              </table>
+
+            <div>
+              <div
+                style="
+                  display: flex;
+                  justify-content: space-between;
+                  align-items: center;
+                  margin-bottom: 6px;
+                "
+              >
+                <strong style="font-size: 12.5px"
+                  >Межкубовые связи (Cube-to-Cube Links)</strong
+                >
+                <button id="btn-hc-add-link" class="btn btn-outline small">
+                  + Связь из куба
+                </button>
+              </div>
+              <div class="table-wrap" style="max-height: 150px">
+                <table class="grid-table">
+                  <thead>
+                    <tr>
+                      <th>Куб-источник (ID)</th>
+                      <th>Показ.→Цель</th>
+                      <th>Тип / Агрег.</th>
+                      <th>× / +</th>
+                      <th></th>
+                    </tr>
+                  </thead>
+                  <tbody id="hc-links-tbody"></tbody>
+                </table>
+              </div>
             </div>
           </div>
 
@@ -2154,13 +2192,26 @@
                 class="muted mono"
                 style="font-size: 12px"
               ></span>
-              <button
-                id="btn-hc-export-csv"
-                class="btn btn-outline small"
-                style="margin-left: auto"
-              >
-                📥 Экспорт Hypercube (CSV)
-              </button>
+              <div style="margin-left: auto; display: flex; gap: 6px">
+                <button id="btn-hc-export-csv" class="btn btn-outline small">
+                  📥 CSV
+                </button>
+                <button id="btn-hc-export-xlsx" class="btn btn-burgundy small">
+                  📥 .XLSX (Мультилист)
+                </button>
+              </div>
+            </div>
+
+            <div style="margin-bottom: 10px">
+              <h4 style="margin: 0 0 6px; font-size: 12.5px">
+                Иерархическая свёртка измерений (Parent-Child Rollups)
+              </h4>
+              <div class="table-wrap" style="max-height: 150px">
+                <table class="grid-table">
+                  <thead id="hc-hierarchy-head"></thead>
+                  <tbody id="hc-hierarchy-tbody"></tbody>
+                </table>
+              </div>
             </div>
 
             <div class="two-col">
@@ -2527,6 +2578,9 @@ SELECT id, sku, family, base_duration_min, due_min, priority_weight, allowed_mac
           </button>
           <button id="btn-auth-create-user" class="btn btn-outline small">
             Создать пользователя
+          </button>
+          <button id="btn-auth-ws-role" class="btn btn-outline small">
+            Права в текущем контуре
           </button>
           <button id="btn-auth-logout" class="btn btn-outline small">
             Выйти

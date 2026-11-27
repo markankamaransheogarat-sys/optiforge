@@ -9,6 +9,7 @@ import openpyxl
 from openpyxl.styles import Alignment, Font, PatternFill
 
 from app.domain.errors import DatasetValidationError
+from app.universal.hypercube import HypercubeModel, HypercubeSolveResponse
 from app.universal.models import (
     BusinessConstraint,
     DecisionVariable,
@@ -300,3 +301,93 @@ def import_universal_model_xlsx(raw_bytes: bytes) -> UniversalModel:
         variables=variables,
         constraints=constraints,
     )
+
+
+def export_hypercube_xlsx(
+    cube: HypercubeModel,
+    result: HypercubeSolveResponse,
+) -> bytes:
+    """Export an N-D Hypercube (Summary, Period Rollups, Hierarchy Rollups & Slice Grid) to .xlsx."""
+    wb = openpyxl.Workbook()
+    hdr_fill = PatternFill("solid", fgColor="1E293B")
+    hdr_font = Font(color="FFFFFF", bold=True, size=10)
+
+    def _style_hdr(ws: Any, row_idx: int = 1) -> None:
+        for cell in ws[row_idx]:
+            cell.fill = hdr_fill
+            cell.font = hdr_font
+            cell.alignment = Alignment(horizontal="center", vertical="center")
+
+    # Sheet 1: Summary & Binding Constraints
+    ws1 = wb.active
+    ws1.title = "Сводка и KPI"
+    ws1.append(["Параметр", "Значение"])
+    _style_hdr(ws1)
+    for k, v in [
+        ("Гиперкуб", cube.name),
+        ("Статус", result.status),
+        ("Движок", result.solver_engine),
+        ("Цель (Objective)", result.objective_value),
+        ("Размерность", f"{len(result.slices)} срезов × {len(result.periods)} периодов"),
+        ("Матрица (Перем × Огр)", f"{result.total_variables} × {result.total_constraints}"),
+        ("Связи между кубами", "; ".join(result.applied_cube_links) or "Нет"),
+    ]:
+        ws1.append([k, v])
+    ws1.append([])
+    ws1.append(["Узкие ограничения", "Использование", "Лимит (RHS)", "Теневая цена (Shadow Price)"])
+    _style_hdr(ws1, ws1.max_row)
+    for b in result.binding_bottlenecks:
+        ws1.append([b.name, round(b.lhs, 4), round(b.rhs, 4), b.shadow_price])
+    ws1.column_dimensions["A"].width = 44
+    ws1.column_dimensions["B"].width = 22
+    ws1.column_dimensions["C"].width = 18
+    ws1.column_dimensions["D"].width = 24
+
+    # Sheet 2: Period Totals
+    ws2 = wb.create_sheet("Итоги по периодам")
+    m_ids = [m.id for m in cube.measures]
+    ws2.append(["Показатель", "Код", "Тип", *result.periods])
+    _style_hdr(ws2)
+    for m in cube.measures:
+        ws2.append(
+            [
+                m.name,
+                m.id,
+                m.kind,
+                *[pt.get(m.id, 0.0) for pt in result.period_totals],
+            ]
+        )
+    ws2.column_dimensions["A"].width = 34
+
+    # Sheet 3: Hierarchical Group Rollups
+    ws3 = wb.create_sheet("Иерархии")
+    ws3.append(["Измерение", "Родительская группа", *m_ids])
+    _style_hdr(ws3)
+    for hr in result.hierarchy_rollups:
+        ws3.append(
+            [
+                hr.get("dimension", ""),
+                hr.get("parent_group", ""),
+                *[hr.get(mid, 0.0) for mid in m_ids],
+            ]
+        )
+    ws3.column_dimensions["A"].width = 24
+    ws3.column_dimensions["B"].width = 28
+
+    # Sheet 4: Full N-D Slice × Period Matrix
+    ws4 = wb.create_sheet("Срезы N-D")
+    ws4.append(["Срез (Dimensions)", "Период", *m_ids])
+    _style_hdr(ws4)
+    for cell in result.cells:
+        ws4.append(
+            [
+                cell.slice_key,
+                cell.period,
+                *[cell.values.get(mid, 0.0) for mid in m_ids],
+            ]
+        )
+    ws4.column_dimensions["A"].width = 32
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()

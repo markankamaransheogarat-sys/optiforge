@@ -1,15 +1,52 @@
 services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: optiforge
+      POSTGRES_USER: optiforge
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-optiforge-change-me}
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U optiforge"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
   optiforge:
     build: .
-    container_name: optiforge-cloud
-    ports:
-      - "8080:8080"
-    environment:
-      - OPTIFORGE_DATA_DIR=/app/data
-      - OPTIFORGE_MAX_WORKERS=4
-    volumes:
-      - optiforge_data:/app/data
     restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      OPTIFORGE_DATA_DIR: /app/data
+      OPTIFORGE_DB_PATH: /app/data/optiforge.db
+      OPTIFORGE_DATABASE_URL: postgresql://optiforge:${POSTGRES_PASSWORD:-optiforge-change-me}@postgres:5432/optiforge
+      OPTIFORGE_REQUIRE_AUTH: ${OPTIFORGE_REQUIRE_AUTH:-0}
+      OPTIFORGE_SESSION_SECRET: ${OPTIFORGE_SESSION_SECRET:-change-this-session-secret-in-prod}
+      OPTIFORGE_MAX_WORKERS: ${OPTIFORGE_MAX_WORKERS:-4}
+    volumes:
+      - app_data:/app/data
+    expose:
+      - "8095"
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      - optiforge
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
 
 volumes:
-  optiforge_data:
+  pg_data:
+  app_data:
+  caddy_data:
+  caddy_config:

@@ -177,6 +177,25 @@ class OptiForgeRepository:
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS workspace_roles (
+                    username TEXT NOT NULL,
+                    workspace_id TEXT NOT NULL,
+                    role TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    PRIMARY KEY (username, workspace_id)
+                );
+
+                CREATE TABLE IF NOT EXISTS universal_jobs (
+                    job_id TEXT PRIMARY KEY,
+                    workspace_id TEXT NOT NULL DEFAULT 'default',
+                    kind TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    result_json TEXT,
+                    error TEXT,
+                    created_at TEXT NOT NULL,
+                    finished_at TEXT
+                );
                 """
             )
             # Idempotent multi-tenant workspace column migrations for existing databases
@@ -964,6 +983,113 @@ class OptiForgeRepository:
             )
         return out
 
+    # ---------- Per-Workspace RBAC & Persistent Universal Job Queue ----------
+
+    def set_workspace_role(self, username: str, workspace_id: str, role: str) -> dict[str, str]:
+        """Assign tenant-scoped RBAC role override for a user."""
+        clean_user = username.strip().lower()
+        clean_role = role if role in ("director", "analyst", "viewer") else "analyst"
+        now = datetime.now(UTC).isoformat()
+        with self._conn() as conn:
+            conn.execute(
+                """
+                INSERT INTO workspace_roles (username, workspace_id, role, created_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(username, workspace_id) DO UPDATE SET role = excluded.role
+                """,
+                (clean_user, workspace_id, clean_role, now),
+            )
+        return {"username": clean_user, "workspace_id": workspace_id, "role": clean_role}
+
+    def get_workspace_role(self, username: str, workspace_id: str) -> str | None:
+        """Fetch explicit tenant-scoped RBAC role override if configured."""
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT role FROM workspace_roles WHERE username = ? AND workspace_id = ?",
+                (username.strip().lower(), workspace_id),
+            ).fetchone()
+        return str(row["role"]) if row else None
+
+    def list_workspace_roles(self, workspace_id: str | None = None) -> list[dict[str, str]]:
+        """List workspace RBAC assignments."""
+        with self._conn() as conn:
+            if workspace_id is not None:
+                rows = conn.execute(
+                    "SELECT username, workspace_id, role, created_at FROM workspace_roles WHERE workspace_id = ? ORDER BY username ASC",
+                    (workspace_id,),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT username, workspace_id, role, created_at FROM workspace_roles ORDER BY workspace_id, username ASC"
+                ).fetchall()
+        return [dict(r) for r in rows]
+
+    def save_universal_job(
+        self,
+        *,
+        job_id: str,
+        workspace_id: str,
+        kind: str,
+        status: str,
+        result_json: str | None = None,
+        error: str | None = None,
+        created_at: str | None = None,
+        finished_at: str | None = None,
+    ) -> None:
+        """Persist background worker job status and output payload."""
+        now = created_at or datetime.now(UTC).isoformat()
+        with self._conn() as conn:
+            conn.execute(
+                """
+                INSERT INTO universal_jobs
+                (job_id, workspace_id, kind, status, result_json, error, created_at, finished_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(job_id) DO UPDATE SET
+                    status=excluded.status,
+                    result_json=COALESCE(excluded.result_json, universal_jobs.result_json),
+                    error=excluded.error,
+                    finished_at=excluded.finished_at
+                """,
+                (job_id, workspace_id, kind, status, result_json, error, now, finished_at),
+            )
+
+    def get_universal_job(self, job_id: str) -> dict[str, object] | None:
+        """Load persisted background worker job record by job_id."""
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT job_id, workspace_id, kind, status, result_json, error, created_at, finished_at FROM universal_jobs WHERE job_id = ?",
+                (job_id,),
+            ).fetchone()
+        if row is None:
+            return None
+        return {
+            "job_id": row["job_id"],
+            "workspace_id": row["workspace_id"],
+            "kind": row["kind"],
+            "status": row["status"],
+            "result": json.loads(row["result_json"]) if row["result_json"] else None,
+            "error": row["error"],
+            "created_at": row["created_at"],
+            "finished_at": row["finished_at"],
+        }
+
+    def list_universal_jobs(
+        self, workspace_id: str | None = None, limit: int = 20
+    ) -> list[dict[str, object]]:
+        """List recent background worker jobs."""
+        with self._conn() as conn:
+            if workspace_id is not None:
+                rows = conn.execute(
+                    "SELECT job_id, workspace_id, kind, status, error, created_at, finished_at FROM universal_jobs WHERE workspace_id = ? ORDER BY created_at DESC LIMIT ?",
+                    (workspace_id, limit),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT job_id, workspace_id, kind, status, error, created_at, finished_at FROM universal_jobs ORDER BY created_at DESC LIMIT ?",
+                    (limit,),
+                ).fetchall()
+        return [dict(r) for r in rows]
+
     @staticmethod
     def get_postgres_migration_ddl() -> str:
         """Return PostgreSQL production SaaS migration DDL equivalent for OptiForge schema."""
@@ -972,5 +1098,7 @@ class OptiForgeRepository:
             "CREATE TABLE IF NOT EXISTS datasets (id VARCHAR(64) PRIMARY KEY, workspace_id VARCHAR(64) NOT NULL DEFAULT 'default', name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', payload_json JSONB NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW());\n"
             "CREATE TABLE IF NOT EXISTS universal_models (id VARCHAR(64) PRIMARY KEY, workspace_id VARCHAR(64) NOT NULL DEFAULT 'default', domain_category VARCHAR(32) NOT NULL, version_tag VARCHAR(64) NOT NULL, name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', payload_json JSONB NOT NULL, last_result_json JSONB, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW());\n"
             "CREATE TABLE IF NOT EXISTS hypercubes (id VARCHAR(64) PRIMARY KEY, workspace_id VARCHAR(64) NOT NULL DEFAULT 'default', name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', payload_json JSONB NOT NULL, last_result_json JSONB, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW());\n"
+            "CREATE TABLE IF NOT EXISTS workspace_roles (username VARCHAR(128) NOT NULL, workspace_id VARCHAR(64) NOT NULL, role VARCHAR(32) NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), PRIMARY KEY(username, workspace_id));\n"
+            "CREATE TABLE IF NOT EXISTS universal_jobs (job_id VARCHAR(64) PRIMARY KEY, workspace_id VARCHAR(64) NOT NULL DEFAULT 'default', kind VARCHAR(32) NOT NULL, status VARCHAR(32) NOT NULL, result_json JSONB, error TEXT, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), finished_at TIMESTAMPTZ);\n"
             "CREATE TABLE IF NOT EXISTS audit_trail (id BIGSERIAL PRIMARY KEY, workspace_id VARCHAR(64) NOT NULL DEFAULT 'default', entity_type VARCHAR(32) NOT NULL, entity_id VARCHAR(64) NOT NULL, actor VARCHAR(128) NOT NULL, action VARCHAR(32) NOT NULL, field TEXT NOT NULL DEFAULT '', old_value TEXT NOT NULL DEFAULT '', new_value TEXT NOT NULL DEFAULT '', created_at TIMESTAMPTZ NOT NULL DEFAULT NOW());"
         )

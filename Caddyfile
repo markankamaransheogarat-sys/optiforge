@@ -1,0 +1,5 @@
+# Replace :80 with your production domain (e.g. epm.company.ru) for automatic Let's Encrypt HTTPS
+:80 {
+    encode gzip
+    reverse_proxy optiforge:8095
+}

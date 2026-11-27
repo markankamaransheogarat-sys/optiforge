@@ -32,6 +32,19 @@ class DimensionSpec(BaseModel):
     id: str = Field(..., min_length=1, max_length=40)
     name: str = Field(..., min_length=1, max_length=100)
     members: list[str] = Field(..., min_length=1, max_length=40)
+    parent_map: dict[str, str] = Field(default_factory=dict)
+
+
+class CubeLinkSpec(BaseModel):
+    """Cross-cube causal reference importing solved metrics from a source hypercube."""
+
+    source_cube_id: str = Field(..., min_length=1, max_length=64)
+    source_measure_id: str = Field(..., min_length=1, max_length=40)
+    target_measure_id: str = Field(..., min_length=1, max_length=40)
+    target_prefix: Literal["VAL", "LB", "UB", "OBJ"] = "VAL"
+    aggregation: Literal["sum_per_period", "per_slice_period"] = "sum_per_period"
+    multiplier: float = 1.0
+    offset: float = 0.0
 
 
 class CubeMeasureSpec(BaseModel):
@@ -84,6 +97,7 @@ class HypercubeModel(BaseModel):
     # Optional cell overrides:
     # "VAL|MEASURE|SLICE_KEY|PERIOD", "UB|MEASURE|SLICE_KEY|PERIOD", "LB|...", "OBJ|..."
     cell_overrides: dict[str, float] = Field(default_factory=dict)
+    cube_links: list[CubeLinkSpec] = Field(default_factory=list)
 
 
 class HypercubeCellResult(BaseModel):
@@ -110,8 +124,10 @@ class HypercubeSolveResponse(BaseModel):
     periods: list[str]
     slices: list[str]
     period_totals: list[dict[str, float | str]]
+    hierarchy_rollups: list[dict[str, float | str]] = Field(default_factory=list)
     cells: list[HypercubeCellResult]
     binding_bottlenecks: list[UniversalConstraintResult]
+    applied_cube_links: list[str] = Field(default_factory=list)
 
 
 def _resolve_override(
@@ -403,6 +419,30 @@ def compile_and_solve_hypercube(cube: HypercubeModel) -> HypercubeSolveResponse:
         rec.update(period_totals_map[t_idx])
         period_totals.append(rec)
 
+    # Hierarchical Parent-Child Dimension Rollups (aggregate leaf slices across all periods into parent buckets)
+    hierarchy_rollups: list[dict[str, float | str]] = []
+    if cube.dimensions:
+        for d_idx, dim in enumerate(cube.dimensions):
+            if not dim.parent_map:
+                continue
+            by_parent: dict[str, dict[str, float]] = {}
+            for cell in cells:
+                parts = cell.slice_key.split("|")
+                if d_idx < len(parts):
+                    member = parts[d_idx]
+                    parent = dim.parent_map.get(member)
+                    if parent:
+                        bucket = by_parent.setdefault(parent, {m.id: 0.0 for m in cube.measures})
+                        for mid, mv in cell.values.items():
+                            bucket[mid] = round(bucket[mid] + mv, 4)
+            for p_name, totals in by_parent.items():
+                h_rec: dict[str, float | str] = {
+                    "dimension": dim.name,
+                    "parent_group": p_name,
+                }
+                h_rec.update(totals)
+                hierarchy_rollups.append(h_rec)
+
     binding = [c for c in solved.constraints if c.is_binding][:12]
 
     return HypercubeSolveResponse(
@@ -418,9 +458,56 @@ def compile_and_solve_hypercube(cube: HypercubeModel) -> HypercubeSolveResponse:
         periods=cube.periods,
         slices=slices,
         period_totals=period_totals,
+        hierarchy_rollups=hierarchy_rollups,
         cells=cells,
         binding_bottlenecks=binding,
     )
+
+
+def compile_and_solve_hypercube_with_links(
+    cube: HypercubeModel, repo: object
+) -> HypercubeSolveResponse:
+    """Resolve cross-cube links from persisted source cubes before solving."""
+    if not cube.cube_links:
+        return compile_and_solve_hypercube(cube)
+
+    working = cube.model_copy(deep=True)
+    applied_notes: list[str] = []
+    for lnk in working.cube_links:
+        try:
+            src_cube, src_res = repo.get_hypercube(lnk.source_cube_id)  # type: ignore[attr-defined]
+        except Exception as exc:
+            raise DatasetValidationError(
+                f"Межкубовая ссылка: исходный куб '{lnk.source_cube_id}' не найден"
+            ) from exc
+        if src_res is None:
+            src_res = compile_and_solve_hypercube(src_cube)
+
+        if lnk.aggregation == "per_slice_period":
+            matched = 0
+            for cell in src_res.cells:
+                if lnk.source_measure_id in cell.values:
+                    val = round(cell.values[lnk.source_measure_id] * lnk.multiplier + lnk.offset, 4)
+                    key = f"{lnk.target_prefix}|{lnk.target_measure_id}|{cell.slice_key}|{cell.period}"
+                    working.cell_overrides[key] = val
+                    matched += 1
+            applied_notes.append(
+                f"{src_cube.name}.{lnk.source_measure_id} -> {lnk.target_prefix}:{lnk.target_measure_id} ({matched} ячеек)"
+            )
+        else:
+            # sum_per_period: distribute aggregate across periods (applied as *|period override)
+            for pt in src_res.period_totals:
+                per = str(pt["period"])
+                raw_v = float(pt.get(lnk.source_measure_id, 0.0))
+                val = round(raw_v * lnk.multiplier + lnk.offset, 4)
+                key = f"{lnk.target_prefix}|{lnk.target_measure_id}|*|{per}"
+                working.cell_overrides[key] = val
+            applied_notes.append(
+                f"{src_cube.name}.{lnk.source_measure_id} (Σ/пер) -> {lnk.target_prefix}:{lnk.target_measure_id}"
+            )
+
+    res = compile_and_solve_hypercube(working)
+    return res.model_copy(update={"applied_cube_links": applied_notes})
 
 
 def list_hypercube_presets() -> list[HypercubeModel]:
@@ -436,8 +523,18 @@ def list_hypercube_presets() -> list[HypercubeModel]:
         sense="maximize",
         periods=["М1", "М2", "М3", "М4", "М5", "М6"],
         dimensions=[
-            DimensionSpec(id="SKU", name="Продукция", members=["Сыр Гауда", "Йогурт PRO"]),
-            DimensionSpec(id="REG", name="Филиал", members=["Центр", "Урал"]),
+            DimensionSpec(
+                id="SKU",
+                name="Продукция",
+                members=["Сыр Гауда", "Йогурт PRO"],
+                parent_map={"Сыр Гауда": "Твёрдые сыры", "Йогурт PRO": "Кисломолочка"},
+            ),
+            DimensionSpec(
+                id="REG",
+                name="Филиал",
+                members=["Центр", "Урал"],
+                parent_map={"Центр": "Западный округ", "Урал": "Восточный округ"},
+            ),
         ],
         measures=[
             CubeMeasureSpec(
