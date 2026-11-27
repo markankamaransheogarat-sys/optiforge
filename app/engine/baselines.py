@@ -1,0 +1,171 @@
+"""Constructive dispatching heuristics (EDD, SPT, WSPT, Min-Setup Greedy)."""
+
+from __future__ import annotations
+
+from app.domain.models import SolverMethod
+from app.engine.compiled import CompiledProblem
+from app.engine.evaluator import _resolve_maintenance_window, evaluate_machine_sequence
+
+
+def _assign_in_order(
+    problem: CompiledProblem,
+    ordered_jobs: list[int],
+) -> list[list[int]]:
+    """Assign jobs sequentially to the eligible machine giving lowest marginal completion/cost."""
+    sequences: list[list[int]] = [[] for _ in range(problem.num_machines)]
+    mach_cur_t = list(problem.mach_avail_from)
+    mach_prev_fam = list(problem.mach_init_family_idx)
+    w = problem.weights
+
+    for j_idx in ordered_jobs:
+        best_m = -1
+        best_score = float("inf")
+        best_end = 0.0
+
+        fam = problem.job_family_idx[j_idx]
+        rel = problem.job_release[j_idx]
+        due = problem.job_due[j_idx]
+        wt = problem.job_weight[j_idx]
+
+        for m_idx in problem.job_allowed_machines[j_idx]:
+            proc_dur = problem.job_proc_time[j_idx][m_idx]
+            s_min = problem.setup_min[mach_prev_fam[m_idx]][fam]
+            s_cost = problem.setup_cost[mach_prev_fam[m_idx]][fam] * w.setup_multiplier
+            _, proc_start = _resolve_maintenance_window(
+                mach_cur_t[m_idx],
+                s_min,
+                proc_dur,
+                rel,
+                problem.mach_maint_start[m_idx],
+                problem.mach_maint_end[m_idx],
+            )
+            end_t = proc_start + proc_dur
+            tard = max(0.0, end_t - due)
+            tard_cost = (tard / 60.0) * wt * w.tardiness_multiplier
+            run_cost = (proc_dur / 60.0) * problem.mach_hourly_cost[m_idx] * w.run_cost_multiplier
+            score = tard_cost + s_cost + run_cost + (end_t / 60.0) * w.makespan_per_hour * 0.25
+            if score < best_score:
+                best_score = score
+                best_m = m_idx
+                best_end = end_t
+
+        sequences[best_m].append(j_idx)
+        mach_cur_t[best_m] = best_end
+        mach_prev_fam[best_m] = fam
+
+    return sequences
+
+
+def _solve_min_setup_greedy(problem: CompiledProblem) -> list[list[int]]:
+    """Construct schedule by greedily picking the next (job, machine) minimizing setup + urgency."""
+    sequences: list[list[int]] = [[] for _ in range(problem.num_machines)]
+    mach_cur_t = list(problem.mach_avail_from)
+    mach_prev_fam = list(problem.mach_init_family_idx)
+    unassigned = set(range(problem.num_jobs))
+    w = problem.weights
+
+    while unassigned:
+        # Pick the machine that becomes free earliest to keep balanced utilization
+        best_choice: tuple[float, int, int, float] | None = None
+        for m_idx in range(problem.num_machines):
+            cur_t = mach_cur_t[m_idx]
+            prev_fam = mach_prev_fam[m_idx]
+            for j_idx in unassigned:
+                if not problem.job_allowed_mask[j_idx][m_idx]:
+                    continue
+                proc_dur = problem.job_proc_time[j_idx][m_idx]
+                fam = problem.job_family_idx[j_idx]
+                s_min = problem.setup_min[prev_fam][fam]
+                s_cost = problem.setup_cost[prev_fam][fam] * w.setup_multiplier
+                _, proc_start = _resolve_maintenance_window(
+                    cur_t,
+                    s_min,
+                    proc_dur,
+                    problem.job_release[j_idx],
+                    problem.mach_maint_start[m_idx],
+                    problem.mach_maint_end[m_idx],
+                )
+                end_t = proc_start + proc_dur
+                slack = problem.job_due[j_idx] - end_t
+                urgency_penalty = max(0.0, -slack) / 60.0 * problem.job_weight[j_idx]
+                score = s_cost + s_min * 2.0 + urgency_penalty + end_t * 0.35
+                if best_choice is None or score < best_choice[0]:
+                    best_choice = (score, j_idx, m_idx, end_t)
+
+        assert best_choice is not None
+        _, chosen_j, chosen_m, new_end = best_choice
+        unassigned.remove(chosen_j)
+        sequences[chosen_m].append(chosen_j)
+        mach_cur_t[chosen_m] = new_end
+        mach_prev_fam[chosen_m] = problem.job_family_idx[chosen_j]
+
+    return sequences
+
+
+def solve_baseline(
+    problem: CompiledProblem,
+    method: SolverMethod,
+    custom_priorities: list[float] | None = None,
+) -> list[list[int]]:
+    """Generate a valid initial schedule using a dispatching rule or neural priority scores."""
+    indices = list(range(problem.num_jobs))
+
+    if custom_priorities is not None:
+        # Higher priority score -> scheduled earlier
+        ordered = sorted(indices, key=lambda j: (-custom_priorities[j], problem.job_due[j]))
+        return _assign_in_order(problem, ordered)
+
+    if method == SolverMethod.EDD:
+        ordered = sorted(
+            indices,
+            key=lambda j: (problem.job_due[j], -problem.job_weight[j], problem.job_base_dur[j]),
+        )
+        return _assign_in_order(problem, ordered)
+
+    if method == SolverMethod.SPT:
+        ordered = sorted(
+            indices,
+            key=lambda j: (problem.job_base_dur[j], problem.job_due[j]),
+        )
+        return _assign_in_order(problem, ordered)
+
+    if method == SolverMethod.WSPT:
+        ordered = sorted(
+            indices,
+            key=lambda j: (
+                -(problem.job_weight[j] / max(problem.job_base_dur[j], 1.0)),
+                problem.job_due[j],
+            ),
+        )
+        return _assign_in_order(problem, ordered)
+
+    if method == SolverMethod.MIN_SETUP:
+        return _solve_min_setup_greedy(problem)
+
+    # Default constructive fallback: WSPT blended with EDD
+    ordered = sorted(
+        indices,
+        key=lambda j: (
+            problem.job_due[j] - 0.15 * problem.job_weight[j],
+            problem.job_base_dur[j],
+        ),
+    )
+    return _assign_in_order(problem, ordered)
+
+
+def quick_local_polish(problem: CompiledProblem, sequences: list[list[int]]) -> list[list[int]]:
+    """Fast 1-pass adjacent swap polish to clean up obvious baseline inversions."""
+    seqs = [list(s) for s in sequences]
+    for m_idx in range(problem.num_machines):
+        seq = seqs[m_idx]
+        if len(seq) < 2:
+            continue
+        cur_eval = evaluate_machine_sequence(problem, m_idx, seq)
+        for i in range(len(seq) - 1):
+            seq[i], seq[i + 1] = seq[i + 1], seq[i]
+            cand_eval = evaluate_machine_sequence(problem, m_idx, seq)
+            if cand_eval.total_machine_cost < cur_eval.total_machine_cost - 1e-6:
+                cur_eval = cand_eval
+            else:
+                seq[i], seq[i + 1] = seq[i + 1], seq[i]
+    return seqs

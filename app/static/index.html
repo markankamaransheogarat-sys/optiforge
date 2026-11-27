@@ -1,0 +1,466 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>OptiForge — Cloud IBP & Neural-Heuristic APS Engine</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="/static/styles.css" />
+  </head>
+  <body>
+    <div class="ambient-glow"></div>
+
+    <!-- Top Command Header -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+            <path
+              d="M4 6h10M4 12h16M4 18h7"
+              stroke="currentColor"
+              stroke-width="2.2"
+              stroke-linecap="round"
+            />
+            <circle cx="18" cy="6" r="2.5" fill="#10b981" />
+            <circle cx="15" cy="18" r="2.5" fill="#38bdf8" />
+          </svg>
+        </div>
+        <div>
+          <div class="brand-title">
+            OPTIFORGE <span class="badge-pro">NEURAL APS</span>
+          </div>
+          <div class="brand-sub">
+            Cloud IBP • ALNS + Simulated Annealing • NeuroSchedule MLP
+          </div>
+        </div>
+      </div>
+
+      <div class="command-controls">
+        <div class="control-group">
+          <label for="dataset-select">Scenario / Table</label>
+          <select id="dataset-select" class="ctrl-select"></select>
+        </div>
+
+        <div class="control-group">
+          <label for="method-select">Engine</label>
+          <select id="method-select" class="ctrl-select">
+            <option value="neuro_alns" selected>Neuro-ALNS (Hybrid AI)</option>
+            <option value="alns">ALNS + Annealing</option>
+            <option value="min_setup">Min-Setup Greedy</option>
+            <option value="wspt">WSPT Dispatch</option>
+            <option value="edd">EDD Baseline</option>
+            <option value="spt">SPT Baseline</option>
+          </select>
+        </div>
+
+        <div class="control-group compact">
+          <label for="time-limit"
+            >Budget <span id="time-limit-val" class="mono">2.5s</span></label
+          >
+          <input
+            id="time-limit"
+            type="range"
+            min="0.5"
+            max="10"
+            step="0.5"
+            value="2.5"
+          />
+        </div>
+
+        <div class="control-group compact">
+          <label for="workers-select">Cores</label>
+          <select id="workers-select" class="ctrl-select">
+            <option value="1">1 Core</option>
+            <option value="2" selected>2 Cores</option>
+            <option value="4">4 Cores</option>
+          </select>
+        </div>
+
+        <button id="btn-run" class="btn btn-primary">
+          <span class="btn-dot"></span>
+          <span id="btn-run-label">Optimize & Pack</span>
+        </button>
+
+        <button
+          id="btn-export-xlsx"
+          class="btn btn-secondary"
+          disabled
+          title="Export Packed Schedule (.xlsx)"
+        >
+          Export .XLSX
+        </button>
+
+        <label
+          class="btn btn-ghost upload-trigger"
+          title="Import CSV, XLSX or JSON"
+        >
+          Upload Table
+          <input
+            id="file-upload-input"
+            type="file"
+            accept=".xlsx,.csv,.json"
+            hidden
+          />
+        </label>
+      </div>
+    </header>
+
+    <main class="shell">
+      <!-- Live Status Banner -->
+      <section id="status-strip" class="status-strip hidden">
+        <div class="status-left">
+          <span class="pulse-ring"></span>
+          <span id="status-text" class="mono"
+            >Streaming optimization telemetry...</span
+          >
+        </div>
+        <div class="status-metrics mono">
+          <span>Iter: <strong id="live-iter">0</strong></span>
+          <span>Best Cost: <strong id="live-best">—</strong></span>
+          <span>Temp: <strong id="live-temp">—</strong></span>
+        </div>
+      </section>
+
+      <!-- KPI Strip -->
+      <section class="kpi-grid">
+        <article class="kpi-card highlight">
+          <div class="kpi-label">Total Economic Cost</div>
+          <div class="kpi-value mono" id="kpi-total-cost">—</div>
+          <div class="kpi-foot">
+            <span id="kpi-improvement" class="pill pill-emerald"
+              >Awaiting run</span
+            >
+          </div>
+        </article>
+
+        <article class="kpi-card">
+          <div class="kpi-label">On-Time Delivery</div>
+          <div class="kpi-value mono" id="kpi-ontime">—</div>
+          <div class="kpi-foot">
+            <span id="kpi-late-jobs" class="muted mono">Late jobs: —</span>
+          </div>
+        </article>
+
+        <article class="kpi-card">
+          <div class="kpi-label">Changeover & Wash</div>
+          <div class="kpi-value mono" id="kpi-setup">—</div>
+          <div class="kpi-foot">
+            <span id="kpi-setup-cost" class="muted mono">Setup cost: —</span>
+          </div>
+        </article>
+
+        <article class="kpi-card">
+          <div class="kpi-label">Makespan & Utilization</div>
+          <div class="kpi-value mono" id="kpi-makespan">—</div>
+          <div class="kpi-foot">
+            <span id="kpi-util" class="muted mono">Utilization: —</span>
+          </div>
+        </article>
+
+        <article class="kpi-card">
+          <div class="kpi-label">Constraint Audit</div>
+          <div class="kpi-value mono" id="kpi-audit">—</div>
+          <div class="kpi-foot">
+            <span id="kpi-audit-detail" class="muted mono"
+              >Zero-trust validator</span
+            >
+          </div>
+        </article>
+
+        <article class="kpi-card">
+          <div class="kpi-label">Engine Telemetry</div>
+          <div class="kpi-value mono" id="kpi-runtime">—</div>
+          <div class="kpi-foot">
+            <span id="kpi-iters" class="muted mono">Iterations: —</span>
+          </div>
+        </article>
+      </section>
+
+      <!-- Navigation Tabs -->
+      <nav class="tabs-bar">
+        <button class="tab-btn active" data-tab="gantt">
+          Gantt & Line Schedule
+        </button>
+        <button class="tab-btn" data-tab="convergence">
+          Convergence & ROI Benchmark
+        </button>
+        <button class="tab-btn" data-tab="tables">Data Tables & Upload</button>
+        <button class="tab-btn" data-tab="neural">NeuroSchedule AI Lab</button>
+      </nav>
+
+      <!-- TAB 1: GANTT -->
+      <section id="tab-gantt" class="tab-panel active">
+        <div class="panel">
+          <div class="panel-head">
+            <div>
+              <h2>Interactive Production Gantt</h2>
+              <p class="panel-sub">
+                Amber hatched blocks = sequence-dependent changeover/wash • Red
+                outline = tardy past due date • Dark stripes = maintenance
+                window
+              </p>
+            </div>
+            <div class="gantt-toolbar">
+              <select id="gantt-family-filter" class="ctrl-select small">
+                <option value="ALL">All Product Families</option>
+              </select>
+              <div class="zoom-wrap">
+                <span class="muted mono">Zoom</span>
+                <input
+                  id="gantt-zoom"
+                  type="range"
+                  min="1"
+                  max="3.5"
+                  step="0.25"
+                  value="1.25"
+                />
+              </div>
+            </div>
+          </div>
+          <div id="gantt-legend" class="gantt-legend"></div>
+          <div id="gantt-viewport" class="gantt-viewport">
+            <div class="empty-state">
+              Select a scenario and click <strong>Optimize & Pack</strong> to
+              generate the live Gantt schedule.
+            </div>
+          </div>
+        </div>
+
+        <div class="two-col">
+          <div class="panel">
+            <div class="panel-head">
+              <h3>Line Utilization & Cost Breakdown</h3>
+            </div>
+            <div id="machine-cards" class="machine-cards"></div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-head">
+              <h3>Packed Operation Sequence</h3>
+              <input
+                id="ops-search"
+                class="ctrl-input small"
+                type="text"
+                placeholder="Filter job, SKU, machine..."
+              />
+            </div>
+            <div class="table-scroll tall">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Line</th>
+                    <th>Job</th>
+                    <th>SKU</th>
+                    <th>Family</th>
+                    <th>Setup</th>
+                    <th>Window</th>
+                    <th>Due</th>
+                    <th>Late</th>
+                    <th>Risk</th>
+                  </tr>
+                </thead>
+                <tbody id="ops-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 2: CONVERGENCE & ROI -->
+      <section id="tab-convergence" class="tab-panel">
+        <div class="two-col">
+          <div class="panel">
+            <div class="panel-head">
+              <div>
+                <h3>Real-Time Cost Convergence</h3>
+                <p class="panel-sub">
+                  Global best cost vs Simulated Annealing acceptance trajectory
+                </p>
+              </div>
+            </div>
+            <canvas id="convergence-canvas" width="680" height="300"></canvas>
+          </div>
+
+          <div class="panel">
+            <div class="panel-head">
+              <div>
+                <h3>Adaptive ALNS Operator Weights</h3>
+                <p class="panel-sub">
+                  Ropke-Pisinger roulette selection weights & global
+                  improvements
+                </p>
+              </div>
+            </div>
+            <div id="operator-bars" class="operator-bars"></div>
+          </div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-head">
+            <div>
+              <h3>Heuristic & AI Benchmark Matrix</h3>
+              <p class="panel-sub">
+                Side-by-side comparison of dispatching rules vs ALNS vs
+                Neuro-ALNS
+              </p>
+            </div>
+            <button id="btn-run-benchmark" class="btn btn-secondary">
+              Run Full 6-Method Benchmark
+            </button>
+          </div>
+          <div class="table-scroll">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Method</th>
+                  <th>Total Cost</th>
+                  <th>Tardiness Cost</th>
+                  <th>Setup Cost</th>
+                  <th>Makespan</th>
+                  <th>Late Jobs</th>
+                  <th>On-Time %</th>
+                  <th>Runtime</th>
+                </tr>
+              </thead>
+              <tbody id="benchmark-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 3: DATA TABLES & SPREADSHEET UPLOAD -->
+      <section id="tab-tables" class="tab-panel">
+        <div class="panel upload-dropzone" id="dropzone">
+          <div class="dropzone-inner">
+            <div class="dropzone-icon">⇪</div>
+            <div>
+              <h3>Drop CSV, Excel (.xlsx) or JSON Production Tables Here</h3>
+              <p class="panel-sub">
+                Supports multi-sheet workbooks (Jobs, Machines, SetupRules,
+                Materials) or simple single-sheet order lists with EN/RU
+                columns.
+              </p>
+            </div>
+            <div class="dropzone-actions">
+              <button id="btn-download-template" class="btn btn-secondary">
+                Download Editable .XLSX Template
+              </button>
+              <button id="btn-save-dataset" class="btn btn-primary">
+                Save Table Edits & Re-Pack
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-head">
+            <div class="subtabs">
+              <button class="subtab-btn active" data-subtab="jobs">
+                Orders / Jobs
+              </button>
+              <button class="subtab-btn" data-subtab="machines">
+                Lines / Machines
+              </button>
+              <button class="subtab-btn" data-subtab="setups">
+                Setup Matrix
+              </button>
+              <button class="subtab-btn" data-subtab="materials">
+                Materials (BOM)
+              </button>
+            </div>
+            <button id="btn-add-row" class="btn btn-ghost small">
+              + Add Row
+            </button>
+          </div>
+          <div id="editor-table-wrap" class="table-scroll tall"></div>
+        </div>
+      </section>
+
+      <!-- TAB 4: NEUROSCHEDULE AI LAB -->
+      <section id="tab-neural" class="tab-panel">
+        <div class="two-col">
+          <div class="panel">
+            <div class="panel-head">
+              <div>
+                <h3>NeuroSchedule MLP Policy</h3>
+                <p class="panel-sub" id="neural-arch-label">
+                  Residual MLP (14 → 48 → 48 → 2) • GELU • AdamW
+                </p>
+              </div>
+              <button id="btn-train-neural" class="btn btn-primary">
+                Train / Distill Neural Policy
+              </button>
+            </div>
+            <div class="neural-stats-grid">
+              <div class="mini-stat">
+                <span>Trained Epochs</span>
+                <strong id="nn-epochs" class="mono">—</strong>
+              </div>
+              <div class="mini-stat">
+                <span>Samples Seen</span>
+                <strong id="nn-samples" class="mono">—</strong>
+              </div>
+              <div class="mini-stat">
+                <span>Validation Loss</span>
+                <strong id="nn-valloss" class="mono">—</strong>
+              </div>
+              <div class="mini-stat">
+                <span>Policy Uplift vs EDD</span>
+                <strong id="nn-uplift" class="mono text-emerald">—</strong>
+              </div>
+            </div>
+            <canvas id="neural-loss-canvas" width="640" height="240"></canvas>
+          </div>
+
+          <div class="panel">
+            <div class="panel-head">
+              <div>
+                <h3>14-Feature Structural Importance</h3>
+                <p class="panel-sub">
+                  Learned input sensitivity across schedule contention, slack &
+                  setup centrality
+                </p>
+              </div>
+            </div>
+            <div id="feature-importance-bars" class="operator-bars"></div>
+          </div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-head">
+            <div>
+              <h3>Neural Bottleneck & Delay Risk Radar</h3>
+              <p class="panel-sub">
+                Orders ranked by NeuroSchedule predicted contention & lateness
+                risk before search
+              </p>
+            </div>
+          </div>
+          <div class="table-scroll">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Job ID</th>
+                  <th>Neural Priority Score</th>
+                  <th>Predicted Delay Risk</th>
+                  <th>Risk Assessment</th>
+                </tr>
+              </thead>
+              <tbody id="neural-radar-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <div id="gantt-tooltip" class="tooltip hidden"></div>
+    <div id="toast-container" class="toast-container"></div>
+
+    <script type="module" src="/static/app.js"></script>
+  </body>
+</html>

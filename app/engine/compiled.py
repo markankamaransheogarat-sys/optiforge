@@ -1,0 +1,220 @@
+"""Flat integer-indexed problem representation for microsecond solver loops."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from app.domain.errors import DatasetValidationError, InfeasibleProblemError
+from app.domain.models import ObjectiveWeights, ProblemDataset
+
+
+@dataclass(frozen=True)
+class CompiledProblem:
+    """Immutable, cache-friendly representation of a scheduling problem.
+
+    All IDs are mapped to contiguous integer indices so the ALNS solver and
+    delta-evaluator operate strictly on flat lists and tuples without Pydantic
+    or dictionary-key string hashing overhead in hot loops.
+    """
+
+    num_machines: int
+    num_jobs: int
+    num_families: int
+    num_materials: int
+
+    # String lookup tables (for reporting / feature extraction)
+    machine_ids: tuple[str, ...]
+    machine_names: tuple[str, ...]
+    job_ids: tuple[str, ...]
+    family_names: tuple[str, ...]
+    material_ids: tuple[str, ...]
+
+    # Machine attributes (length = num_machines)
+    mach_speed: tuple[float, ...]
+    mach_hourly_cost: tuple[float, ...]
+    mach_overtime_thresh: tuple[float, ...]
+    mach_overtime_cost_hr: tuple[float, ...]
+    mach_avail_from: tuple[float, ...]
+    mach_init_family_idx: tuple[int, ...]
+    mach_maint_start: tuple[float, ...]  # -1.0 if none
+    mach_maint_end: tuple[float, ...]  # -1.0 if none
+
+    # Job attributes (length = num_jobs)
+    job_family_idx: tuple[int, ...]
+    job_base_dur: tuple[float, ...]
+    job_release: tuple[float, ...]
+    job_due: tuple[float, ...]
+    job_weight: tuple[float, ...]
+    job_allowed_machines: tuple[tuple[int, ...], ...]
+    job_allowed_mask: tuple[tuple[bool, ...], ...]
+    job_proc_time: tuple[tuple[float, ...], ...]  # [j][m], -1.0 if disallowed
+    job_material_idx: tuple[int, ...]  # -1 if none
+    job_material_qty: tuple[float, ...]
+
+    # Dense sequence-dependent setup matrices [from_fam][to_fam]
+    setup_min: tuple[tuple[float, ...], ...]
+    setup_cost: tuple[tuple[float, ...], ...]
+
+    # Material profiles (length = num_materials)
+    mat_initial_stock: tuple[float, ...]
+    mat_replenish_min: tuple[float, ...]  # -1.0 if none
+    mat_replenish_qty: tuple[float, ...]
+
+    weights: ObjectiveWeights
+    source_dataset: ProblemDataset
+
+
+def compile_problem(dataset: ProblemDataset) -> CompiledProblem:
+    """Validate and compile a ProblemDataset into a flat CompiledProblem."""
+    machine_id_to_idx: dict[str, int] = {}
+    for idx, m in enumerate(dataset.machines):
+        if m.id in machine_id_to_idx:
+            raise DatasetValidationError(f"Duplicate machine id: '{m.id}'")
+        machine_id_to_idx[m.id] = idx
+
+    job_id_seen: set[str] = set()
+    for j in dataset.jobs:
+        if j.id in job_id_seen:
+            raise DatasetValidationError(f"Duplicate job id: '{j.id}'")
+        job_id_seen.add(j.id)
+
+    material_id_to_idx: dict[str, int] = {}
+    for idx, mat in enumerate(dataset.materials):
+        if mat.id in material_id_to_idx:
+            raise DatasetValidationError(f"Duplicate material id: '{mat.id}'")
+        material_id_to_idx[mat.id] = idx
+
+    # Collect all family names across machines, jobs, and setup rules
+    family_to_idx: dict[str, int] = {}
+
+    def _intern_family(name: str) -> int:
+        key = name.strip() or "GENERAL"
+        if key not in family_to_idx:
+            family_to_idx[key] = len(family_to_idx)
+        return family_to_idx[key]
+
+    for m in dataset.machines:
+        _intern_family(m.initial_family)
+    for j in dataset.jobs:
+        _intern_family(j.family)
+    for r in dataset.setup_rules:
+        _intern_family(r.from_family)
+        _intern_family(r.to_family)
+
+    num_machines = len(dataset.machines)
+    num_jobs = len(dataset.jobs)
+    num_families = len(family_to_idx)
+    num_materials = len(dataset.materials)
+
+    # Dense setup matrices initialized with same-family=0 and cross-family=default
+    setup_min_mut = [
+        [0.0 if a == b else dataset.default_setup_min for b in range(num_families)]
+        for a in range(num_families)
+    ]
+    setup_cost_mut = [
+        [0.0 if a == b else dataset.default_setup_cost for b in range(num_families)]
+        for a in range(num_families)
+    ]
+    for rule in dataset.setup_rules:
+        fa = family_to_idx[rule.from_family.strip() or "GENERAL"]
+        fb = family_to_idx[rule.to_family.strip() or "GENERAL"]
+        setup_min_mut[fa][fb] = rule.setup_min
+        setup_cost_mut[fa][fb] = rule.setup_cost
+
+    # Build job arrays & check eligibility / material references
+    job_allowed_machines: list[tuple[int, ...]] = []
+    job_allowed_mask: list[tuple[bool, ...]] = []
+    job_proc_time: list[tuple[float, ...]] = []
+    job_material_idx: list[int] = []
+    job_material_qty: list[float] = []
+    job_family_idx: list[int] = []
+
+    for j in dataset.jobs:
+        fam_idx = family_to_idx[j.family.strip() or "GENERAL"]
+        job_family_idx.append(fam_idx)
+
+        if j.allowed_machines:
+            allowed_indices: list[int] = []
+            for mid in j.allowed_machines:
+                if mid not in machine_id_to_idx:
+                    raise DatasetValidationError(f"Job '{j.id}' references unknown machine '{mid}'")
+                m_idx = machine_id_to_idx[mid]
+                if m_idx not in allowed_indices:
+                    allowed_indices.append(m_idx)
+            if not allowed_indices:
+                raise InfeasibleProblemError(f"Job '{j.id}' has zero eligible machines")
+        else:
+            allowed_indices = list(range(num_machines))
+
+        allowed_set = set(allowed_indices)
+        mask = tuple(m_idx in allowed_set for m_idx in range(num_machines))
+        proc_row = tuple(
+            round(j.base_duration_min / dataset.machines[m_idx].speed_factor, 4)
+            if mask[m_idx]
+            else -1.0
+            for m_idx in range(num_machines)
+        )
+        job_allowed_machines.append(tuple(allowed_indices))
+        job_allowed_mask.append(mask)
+        job_proc_time.append(proc_row)
+
+        if j.material_id:
+            if j.material_id not in material_id_to_idx:
+                raise DatasetValidationError(
+                    f"Job '{j.id}' references unknown material '{j.material_id}'"
+                )
+            job_material_idx.append(material_id_to_idx[j.material_id])
+            job_material_qty.append(j.material_qty)
+        else:
+            job_material_idx.append(-1)
+            job_material_qty.append(0.0)
+
+    family_names = tuple(name for name, _ in sorted(family_to_idx.items(), key=lambda kv: kv[1]))
+
+    return CompiledProblem(
+        num_machines=num_machines,
+        num_jobs=num_jobs,
+        num_families=num_families,
+        num_materials=num_materials,
+        machine_ids=tuple(m.id for m in dataset.machines),
+        machine_names=tuple(m.name for m in dataset.machines),
+        job_ids=tuple(j.id for j in dataset.jobs),
+        family_names=family_names,
+        material_ids=tuple(mat.id for mat in dataset.materials),
+        mach_speed=tuple(m.speed_factor for m in dataset.machines),
+        mach_hourly_cost=tuple(m.hourly_cost for m in dataset.machines),
+        mach_overtime_thresh=tuple(m.overtime_threshold_min for m in dataset.machines),
+        mach_overtime_cost_hr=tuple(m.overtime_cost_per_hour for m in dataset.machines),
+        mach_avail_from=tuple(m.available_from_min for m in dataset.machines),
+        mach_init_family_idx=tuple(
+            family_to_idx[m.initial_family.strip() or "GENERAL"] for m in dataset.machines
+        ),
+        mach_maint_start=tuple(
+            m.maintenance_start_min if m.maintenance_start_min is not None else -1.0
+            for m in dataset.machines
+        ),
+        mach_maint_end=tuple(
+            m.maintenance_end_min if m.maintenance_end_min is not None else -1.0
+            for m in dataset.machines
+        ),
+        job_family_idx=tuple(job_family_idx),
+        job_base_dur=tuple(j.base_duration_min for j in dataset.jobs),
+        job_release=tuple(j.release_min for j in dataset.jobs),
+        job_due=tuple(j.due_min for j in dataset.jobs),
+        job_weight=tuple(j.priority_weight for j in dataset.jobs),
+        job_allowed_machines=tuple(job_allowed_machines),
+        job_allowed_mask=tuple(job_allowed_mask),
+        job_proc_time=tuple(job_proc_time),
+        job_material_idx=tuple(job_material_idx),
+        job_material_qty=tuple(job_material_qty),
+        setup_min=tuple(tuple(row) for row in setup_min_mut),
+        setup_cost=tuple(tuple(row) for row in setup_cost_mut),
+        mat_initial_stock=tuple(mat.initial_stock for mat in dataset.materials),
+        mat_replenish_min=tuple(
+            mat.replenishment_min if mat.replenishment_min is not None else -1.0
+            for mat in dataset.materials
+        ),
+        mat_replenish_qty=tuple(mat.replenishment_qty for mat in dataset.materials),
+        weights=dataset.weights,
+        source_dataset=dataset,
+    )

@@ -1,0 +1,70 @@
+"""FastAPI application factory for OptiForge Cloud IBP & Neural-Heuristic Platform."""
+
+from __future__ import annotations
+
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+from fastapi import FastAPI, Request
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+
+from app.api.jobs import OptimizationJobManager
+from app.api.routes import router
+from app.config import Settings, get_settings
+from app.domain.errors import OptiForgeError
+from app.engine.neural import NeuroSchedulePolicy
+from app.io.presets import list_presets
+from app.storage.repository import OptiForgeRepository
+
+
+def create_app(settings: Settings | None = None) -> FastAPI:
+    """Create and configure the OptiForge FastAPI application."""
+    cfg = settings or get_settings()
+    cfg.ensure_dirs()
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        repo = OptiForgeRepository(cfg.db_path)
+        repo.seed_presets(list_presets())
+        policy = NeuroSchedulePolicy.load_or_create(cfg.neural_weights_path)
+        job_manager = OptimizationJobManager(repo, policy)
+
+        app.state.settings = cfg
+        app.state.repo = repo
+        app.state.policy = policy
+        app.state.job_manager = job_manager
+        yield
+
+    app = FastAPI(
+        title="OptiForge Cloud IBP & Neural-Heuristic Engine",
+        version=cfg.version,
+        description=(
+            "High-performance production & supply chain optimizer combining "
+            "Adaptive Large Neighborhood Search (ALNS), Simulated Annealing, "
+            "and a self-supervised NeuroSchedule MLP policy."
+        ),
+        lifespan=lifespan,
+    )
+
+    @app.exception_handler(OptiForgeError)
+    async def _optiforge_error_handler(_request: Request, exc: OptiForgeError) -> JSONResponse:
+        return JSONResponse(
+            status_code=exc.status_code,
+            content={"error": exc.code, "message": exc.message, "details": exc.details},
+        )
+
+    app.include_router(router)
+
+    static_dir = Path(__file__).resolve().parent / "static"
+    static_dir.mkdir(parents=True, exist_ok=True)
+    app.mount("/static", StaticFiles(directory=str(static_dir)), name="static")
+
+    @app.get("/", include_in_schema=False)
+    async def index() -> FileResponse:
+        return FileResponse(static_dir / "index.html")
+
+    return app
+
+
+app = create_app()

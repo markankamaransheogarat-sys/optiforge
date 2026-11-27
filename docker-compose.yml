@@ -1,0 +1,15 @@
+services:
+  optiforge:
+    build: .
+    container_name: optiforge-cloud
+    ports:
+      - "8080:8080"
+    environment:
+      - OPTIFORGE_DATA_DIR=/app/data
+      - OPTIFORGE_MAX_WORKERS=4
+    volumes:
+      - optiforge_data:/app/data
+    restart: unless-stopped
+
+volumes:
+  optiforge_data:

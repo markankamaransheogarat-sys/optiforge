@@ -1,0 +1,210 @@
+"""Async background optimization orchestrator with SSE telemetry fan-out."""
+
+from __future__ import annotations
+
+import asyncio
+import time
+import uuid
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from typing import Any
+
+from app.domain.models import (
+    BaselineComparison,
+    ConvergencePoint,
+    OptimizationRequest,
+    OptimizationResult,
+    ProblemDataset,
+    SolverMethod,
+)
+from app.engine.alns import run_optimization
+from app.engine.baselines import solve_baseline
+from app.engine.compiled import CompiledProblem, compile_problem
+from app.engine.evaluator import build_detailed_schedule, evaluate_solution
+from app.engine.neural import NeuroSchedulePolicy
+from app.engine.validator import validate_schedule
+from app.storage.repository import OptiForgeRepository
+
+
+@dataclass
+class ActiveJobState:
+    """In-memory state and subscriber queues for a live optimization run."""
+
+    run_id: str
+    status: str = "running"
+    events: list[dict[str, Any]] = field(default_factory=list)
+    subscribers: list[asyncio.Queue[dict[str, Any]]] = field(default_factory=list)
+    result: OptimizationResult | None = None
+    error: str | None = None
+
+
+def execute_optimization_sync(
+    dataset: ProblemDataset,
+    request: OptimizationRequest,
+    policy: NeuroSchedulePolicy,
+    *,
+    run_id: str | None = None,
+    on_progress: Any = None,
+) -> OptimizationResult:
+    """Compile problem, run baselines & ALNS/Neuro-ALNS, audit constraints, and build result."""
+    t0 = time.monotonic()
+    compiled: CompiledProblem = compile_problem(dataset)
+
+    neural_prios, neural_risks = policy.predict_problem(compiled)
+    neural_models = policy.predict_as_models(compiled)
+    risk_map = {p.job_id: p.delay_risk for p in neural_models}
+
+    baselines: list[BaselineComparison] = []
+    edd_cost = 0.0
+    baseline_methods = (
+        [SolverMethod.EDD, SolverMethod.SPT, SolverMethod.WSPT, SolverMethod.MIN_SETUP]
+        if request.compare_baselines
+        else [SolverMethod.EDD]
+    )
+
+    for b_method in baseline_methods:
+        bt0 = time.monotonic()
+        b_seq = solve_baseline(compiled, b_method)
+        b_eval = evaluate_solution(compiled, b_seq)
+        b_time = round(time.monotonic() - bt0, 4)
+        on_time = ((compiled.num_jobs - b_eval.late_jobs_count) / max(compiled.num_jobs, 1)) * 100.0
+        if b_method == SolverMethod.EDD:
+            edd_cost = b_eval.total_cost
+        if request.compare_baselines:
+            baselines.append(
+                BaselineComparison(
+                    method=b_method,
+                    total_cost=round(b_eval.total_cost, 2),
+                    tardiness_cost=round(b_eval.tardiness_cost, 2),
+                    setup_cost=round(b_eval.setup_cost, 2),
+                    makespan_min=round(b_eval.makespan_min, 2),
+                    late_jobs_count=b_eval.late_jobs_count,
+                    on_time_pct=round(on_time, 2),
+                    runtime_sec=b_time,
+                )
+            )
+
+    run_out = run_optimization(
+        compiled,
+        method=request.method,
+        time_limit_sec=request.time_limit_sec,
+        workers=request.workers,
+        seed=request.seed,
+        neural_priorities=neural_prios,
+        neural_risks=neural_risks,
+        progress_cb=on_progress,
+    )
+
+    kpis, machine_summaries, operations = build_detailed_schedule(
+        compiled, run_out.best_sequences, risk_by_job=risk_map
+    )
+    validation = validate_schedule(dataset, operations)
+    total_runtime = round(time.monotonic() - t0, 3)
+
+    improvement_pct = (
+        round(((edd_cost - kpis.total_cost) / edd_cost) * 100.0, 2) if edd_cost > 0 else 0.0
+    )
+
+    return OptimizationResult(
+        run_id=run_id or f"run-{uuid.uuid4().hex[:10]}",
+        dataset_id=dataset.id or request.dataset_id,
+        dataset_name=dataset.name,
+        method=request.method,
+        status="completed",
+        runtime_sec=total_runtime,
+        iterations=run_out.iterations,
+        workers_used=run_out.workers_used,
+        seed=request.seed,
+        improvement_vs_edd_pct=improvement_pct,
+        kpis=kpis,
+        machine_summaries=machine_summaries,
+        operations=operations,
+        convergence=run_out.convergence,
+        operator_stats=run_out.operator_stats,
+        baselines=baselines,
+        neural_predictions=neural_models,
+        validation=validation,
+        created_at=datetime.now(UTC).isoformat(),
+    )
+
+
+class OptimizationJobManager:
+    """Manages async optimization runs and SSE event streaming."""
+
+    def __init__(self, repo: OptiForgeRepository, policy: NeuroSchedulePolicy) -> None:
+        self.repo = repo
+        self.policy = policy
+        self.jobs: dict[str, ActiveJobState] = {}
+
+    def _publish(self, state: ActiveJobState, event: dict[str, Any]) -> None:
+        state.events.append(event)
+        for q in list(state.subscribers):
+            q.put_nowait(event)
+
+    async def start_async_run(self, request: OptimizationRequest) -> str:
+        """Launch optimization in worker thread and stream convergence events over SSE."""
+        dataset = self.repo.get_dataset(request.dataset_id)
+        run_id = f"run-{uuid.uuid4().hex[:10]}"
+        state = ActiveJobState(run_id=run_id)
+        self.jobs[run_id] = state
+        loop = asyncio.get_running_loop()
+
+        def _on_progress(pt: ConvergencePoint) -> None:
+            loop.call_soon_threadsafe(
+                self._publish,
+                state,
+                {"type": "progress", "data": pt.model_dump()},
+            )
+
+        async def _runner() -> None:
+            try:
+                result = await asyncio.to_thread(
+                    execute_optimization_sync,
+                    dataset,
+                    request,
+                    self.policy,
+                    run_id=run_id,
+                    on_progress=_on_progress,
+                )
+                self.repo.save_run(result)
+                state.result = result
+                state.status = "completed"
+                self._publish(
+                    state,
+                    {"type": "completed", "data": result.model_dump()},
+                )
+            except Exception as exc:
+                state.status = "failed"
+                state.error = str(exc)
+                self._publish(
+                    state,
+                    {"type": "error", "data": {"message": str(exc)}},
+                )
+
+        asyncio.create_task(_runner())
+        return run_id
+
+    async def subscribe(self, run_id: str) -> Any:
+        """Async generator yielding historical and live SSE events for a run_id."""
+        state = self.jobs.get(run_id)
+        if state is None:
+            # Check persisted completed runs
+            run = self.repo.get_run(run_id)
+            yield {"type": "completed", "data": run.model_dump()}
+            return
+
+        q: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+        state.subscribers.append(q)
+        try:
+            for ev in list(state.events):
+                yield ev
+                if ev["type"] in ("completed", "error"):
+                    return
+            while True:
+                ev = await q.get()
+                yield ev
+                if ev["type"] in ("completed", "error"):
+                    return
+        finally:
+            if q in state.subscribers:
+                state.subscribers.remove(q)
