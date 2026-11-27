@@ -44,12 +44,16 @@ class SolutionEval:
     overtime_cost: float
     makespan_cost: float
     stockout_penalty: float
+    holding_cost: float
+    spoilage_cost: float
     makespan_min: float
     total_tardiness_min: float
     total_setup_min: float
     total_proc_min: float
     late_jobs_count: int
     material_shortage_units: float
+    material_spoilage_units: float
+    storage_overflow_units: float
     machine_evals: tuple[MachineEval, ...]
 
 
@@ -183,21 +187,30 @@ def evaluate_machine_sequence(
     )
 
 
-def _compute_material_shortage(
+def _evaluate_material_logistics(
     problem: CompiledProblem,
     machine_evals: tuple[MachineEval, ...] | list[MachineEval],
-) -> float:
-    """Evaluate chronological material balance across all scheduled jobs."""
-    if problem.num_materials == 0:
-        return 0.0
+) -> tuple[float, float, float, float, float]:
+    """Evaluate FIFO perishable batches, shortage, holding cost, spoilage, and warehouse cap.
 
-    # Collect consumption events: (time, material_idx, delta_qty)
+    Returns (shortage_units, spoilage_units, overflow_units, holding_cost, spoilage_cost).
+    """
+    if problem.num_materials == 0:
+        return 0.0, 0.0, 0.0, 0.0, 0.0
+
+    # Fast check: if no shelf life, no holding cost, and no max cap, use ultra-fast flat balance
+    has_advanced = any(
+        problem.mat_shelf_life[m] > 0.0
+        or problem.mat_holding_cost_hr[m] > 0.0
+        or problem.mat_max_cap[m] > 0.0
+        for m in range(problem.num_materials)
+    )
+
     events: list[tuple[float, int, float]] = []
     for mat_idx in range(problem.num_materials):
         rep_t = problem.mat_replenish_min[mat_idx]
         rep_q = problem.mat_replenish_qty[mat_idx]
         if rep_t >= 0.0 and rep_q > 0.0:
-            # Replenishment happens before consumptions at exact same timestamp
             events.append((rep_t, mat_idx, rep_q))
 
     j_mat = problem.job_material_idx
@@ -208,20 +221,99 @@ def _compute_material_shortage(
             if m_idx >= 0 and j_qty[j_idx] > 0.0:
                 events.append((start_min, m_idx, -j_qty[j_idx]))
 
-    if not events:
-        return 0.0
+    if not has_advanced:
+        if not events:
+            return 0.0, 0.0, 0.0, 0.0, 0.0
+        events.sort(key=lambda ev: (ev[0], -ev[2]))
+        stocks = list(problem.mat_initial_stock)
+        shortage = 0.0
+        for _, mat_idx, delta in events:
+            stocks[mat_idx] += delta
+            if stocks[mat_idx] < -1e-9:
+                shortage += -stocks[mat_idx]
+                stocks[mat_idx] = 0.0
+        return shortage, 0.0, 0.0, 0.0, 0.0
 
-    # Sort by time ascending, replenishments (+delta) before consumptions (-delta) at equal t
-    events.sort(key=lambda ev: (ev[0], -ev[2]))
+    # Advanced FIFO perishable batch & holding-cost simulation per material
+    by_mat: list[list[tuple[float, float]]] = [[] for _ in range(problem.num_materials)]
+    for t_ev, m_idx, delta in events:
+        by_mat[m_idx].append((t_ev, delta))
 
-    stocks = list(problem.mat_initial_stock)
-    shortage = 0.0
-    for _, mat_idx, delta in events:
-        stocks[mat_idx] += delta
-        if stocks[mat_idx] < -1e-9:
-            shortage += -stocks[mat_idx]
-            stocks[mat_idx] = 0.0
-    return shortage
+    total_shortage = 0.0
+    total_spoilage = 0.0
+    total_overflow = 0.0
+    total_holding_cost = 0.0
+    total_spoilage_cost = 0.0
+
+    for m_idx in range(problem.num_materials):
+        shelf = problem.mat_shelf_life[m_idx]
+        spoil_unit_cost = problem.mat_spoilage_cost[m_idx]
+        cap = problem.mat_max_cap[m_idx]
+        hold_hr = problem.mat_holding_cost_hr[m_idx]
+        init_q = problem.mat_initial_stock[m_idx]
+
+        # FIFO batches: [expiry_min, qty]
+        batches: deque[list[float]] = deque()
+        if init_q > 0.0:
+            exp_0 = shelf if shelf > 0.0 else float("inf")
+            batches.append([exp_0, init_q])
+            if cap > 0.0 and init_q > cap:
+                total_overflow += init_q - cap
+
+        m_events = by_mat[m_idx]
+        # Add expiration check timestamps if shelf life is finite
+        if shelf > 0.0:
+            exp_points = {shelf}
+            for t_ev, delta in m_events:
+                if delta > 0.0:
+                    exp_points.add(t_ev + shelf)
+            for ep in exp_points:
+                m_events.append((ep, 0.0))
+
+        # Sort by time, replenishments (+), then expiration checks (0), then consumptions (-)
+        m_events.sort(key=lambda ev: (ev[0], -ev[1]))
+
+        prev_t = 0.0
+        cur_stock = init_q
+
+        for t_ev, delta in m_events:
+            if t_ev > prev_t and hold_hr > 0.0 and cur_stock > 0.0:
+                total_holding_cost += cur_stock * ((t_ev - prev_t) / 60.0) * hold_hr
+            prev_t = t_ev
+
+            # Expire any batches whose shelf_life elapsed at or before t_ev
+            while batches and batches[0][0] <= t_ev + 1e-9:
+                _, exp_q = batches.popleft()
+                if exp_q > 1e-9:
+                    total_spoilage += exp_q
+                    total_spoilage_cost += exp_q * spoil_unit_cost
+                    cur_stock = max(0.0, cur_stock - exp_q)
+
+            if delta > 0.0:
+                exp_b = (t_ev + shelf) if shelf > 0.0 else float("inf")
+                batches.append([exp_b, delta])
+                cur_stock += delta
+                if cap > 0.0 and cur_stock > cap:
+                    total_overflow += cur_stock - cap
+            elif delta < 0.0:
+                need = -delta
+                while need > 1e-9 and batches:
+                    take = min(need, batches[0][1])
+                    batches[0][1] -= take
+                    need -= take
+                    cur_stock = max(0.0, cur_stock - take)
+                    if batches[0][1] <= 1e-9:
+                        batches.popleft()
+                if need > 1e-9:
+                    total_shortage += need
+
+    return (
+        total_shortage,
+        total_spoilage,
+        total_overflow,
+        total_holding_cost,
+        total_spoilage_cost,
+    )
 
 
 def _evaluate_with_precedence(
@@ -447,9 +539,20 @@ def evaluate_solution(
         late_jobs += me.late_jobs
 
     makespan_cost = (makespan_min / 60.0) * problem.weights.makespan_per_hour
-    shortage = _compute_material_shortage(problem, m_evals)
-    stockout_penalty = shortage * problem.weights.stockout_penalty_per_unit
-    total_cost = tard_cost + setup_cost + run_cost + ot_cost + makespan_cost + stockout_penalty
+    shortage, spoilage, overflow, holding_cost, spoilage_cost = _evaluate_material_logistics(
+        problem, m_evals
+    )
+    stockout_penalty = (shortage + overflow) * problem.weights.stockout_penalty_per_unit
+    total_cost = (
+        tard_cost
+        + setup_cost
+        + run_cost
+        + ot_cost
+        + makespan_cost
+        + stockout_penalty
+        + holding_cost
+        + spoilage_cost
+    )
 
     return SolutionEval(
         total_cost=total_cost,
@@ -459,12 +562,16 @@ def evaluate_solution(
         overtime_cost=ot_cost,
         makespan_cost=makespan_cost,
         stockout_penalty=stockout_penalty,
+        holding_cost=holding_cost,
+        spoilage_cost=spoilage_cost,
         makespan_min=makespan_min,
         total_tardiness_min=tard_min,
         total_setup_min=setup_min,
         total_proc_min=proc_min,
         late_jobs_count=late_jobs,
         material_shortage_units=shortage,
+        material_spoilage_units=spoilage,
+        storage_overflow_units=overflow,
         machine_evals=m_evals,
     )
 
@@ -622,6 +729,9 @@ def build_detailed_schedule(
         overtime_cost=round(sol_eval.overtime_cost, 2),
         makespan_cost=round(sol_eval.makespan_cost, 2),
         stockout_penalty=round(sol_eval.stockout_penalty, 2),
+        holding_cost=round(sol_eval.holding_cost, 2),
+        spoilage_cost=round(sol_eval.spoilage_cost, 2),
+        procurement_cost=0.0,
         makespan_min=round(sol_eval.makespan_min, 2),
         total_tardiness_min=round(sol_eval.total_tardiness_min, 2),
         total_setup_min=round(sol_eval.total_setup_min, 2),
@@ -630,5 +740,7 @@ def build_detailed_schedule(
         on_time_pct=round(on_time_pct, 2),
         utilization_pct=round(global_util, 2),
         material_shortage_units=round(sol_eval.material_shortage_units, 3),
+        material_spoilage_units=round(sol_eval.material_spoilage_units, 3),
+        storage_overflow_units=round(sol_eval.storage_overflow_units, 3),
     )
     return kpis, machine_summaries, operations

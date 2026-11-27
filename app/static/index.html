@@ -68,6 +68,9 @@
               <button id="menu-goto-weights">
                 ⚙ Экономические веса и целевая функция
               </button>
+              <button data-jump="universal">
+                ∑ Конструктор бизнеса (HiGHS MILP)
+              </button>
             </div>
           </div>
 
@@ -556,6 +559,9 @@
                 <button class="seg-btn" data-subtab="materials">
                   DIM_MATERIALS: Сырьё (BOM)
                 </button>
+                <button class="seg-btn" data-subtab="suppliers">
+                  DIM_SUPPLIERS: Поставщики
+                </button>
               </div>
               <button id="btn-add-row" class="btn btn-outline small">
                 + Добавить строку
@@ -580,6 +586,9 @@
               </button>
               <button class="mc-btn" data-mc="materials">
                 Срез: Хронология баланса сырья (BOM)
+              </button>
+              <button class="mc-btn" data-mc="procurement">
+                Срез: План закупок (MILP)
               </button>
               <button class="mc-btn" data-mc="delta">
                 Срез: Сравнение версий (Δ)
@@ -633,6 +642,26 @@
                   </tr>
                 </thead>
                 <tbody id="mat-ledger-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div id="mc-procurement" class="mc-panel">
+            <div class="table-wrap" style="max-height: 520px">
+              <table class="grid-table">
+                <thead>
+                  <tr>
+                    <th>Время поставки</th>
+                    <th>Поставщик (ID)</th>
+                    <th>Название поставщика</th>
+                    <th>Сырьё</th>
+                    <th>Объём закупки</th>
+                    <th>Цена за ед.</th>
+                    <th>Фикс. доставка</th>
+                    <th>Итого стоимость</th>
+                  </tr>
+                </thead>
+                <tbody id="proc-plan-tbody"></tbody>
               </table>
             </div>
           </div>
@@ -861,6 +890,175 @@
           </div>
         </div>
       </section>
+
+      <!-- ЛИСТ 7: УНИВЕРСАЛЬНЫЙ КОНСТРУКТОР БИЗНЕСА (HiGHS MILP / БАНК / БЮДЖЕТ / РЕСУРСЫ) -->
+      <section id="sheet-universal" class="sheet-panel">
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2>
+                Универсальный конструктор бизнес-оптимизации (HiGHS LP/MILP +
+                Nonlinear)
+              </h2>
+              <p class="card-sub">
+                Для любой отрасли: банковский портфель, распределение бюджета,
+                закупки, логистический микс. Задайте переменные,
+                правила-ограничения и найдите математический оптимум с расчётом
+                Shadow Prices.
+              </p>
+            </div>
+            <div
+              style="
+                display: flex;
+                gap: 8px;
+                flex-wrap: wrap;
+                align-items: center;
+              "
+            >
+              <select id="univ-tmpl-select" class="ctrl-select small"></select>
+              <button id="btn-univ-load-tmpl" class="btn btn-outline small">
+                Загрузить пример
+              </button>
+              <button id="btn-univ-new" class="btn btn-outline small">
+                Пустая модель
+              </button>
+              <button id="btn-univ-solve" class="btn btn-primary">
+                Найти оптимум (HiGHS)
+              </button>
+            </div>
+          </div>
+
+          <div class="mapper-grid-3" style="margin-bottom: 12px">
+            <div class="ctrl-grp">
+              <label for="univ-name">Название задачи</label>
+              <input
+                id="univ-name"
+                class="ctrl-input small"
+                type="text"
+                value="Новая бизнес-модель"
+              />
+            </div>
+            <div class="ctrl-grp">
+              <label for="univ-sense">Направление цели</label>
+              <select id="univ-sense" class="ctrl-select small">
+                <option value="maximize" selected>
+                  MAXIMIZE (Максимизировать прибыль / выпуск / доход)
+                </option>
+                <option value="minimize">
+                  MINIMIZE (Минимизировать затраты / риск / издержки)
+                </option>
+              </select>
+            </div>
+            <div class="ctrl-grp">
+              <label>Статус решателя</label>
+              <div
+                id="univ-status-bar"
+                class="ctrl-input small mono"
+                style="
+                  display: flex;
+                  align-items: center;
+                  background: var(--surface-alt);
+                "
+              >
+                Готово к расчёту
+              </div>
+            </div>
+          </div>
+
+          <div class="two-col">
+            <div>
+              <div
+                style="
+                  display: flex;
+                  justify-content: space-between;
+                  align-items: center;
+                  margin-bottom: 6px;
+                "
+              >
+                <strong>1. Переменные решений (Что подбираем)</strong>
+                <button id="btn-univ-add-var" class="btn btn-outline small">
+                  + Переменная
+                </button>
+              </div>
+              <div
+                id="univ-vars-wrap"
+                class="table-wrap"
+                style="max-height: 260px"
+              ></div>
+            </div>
+
+            <div>
+              <div
+                style="
+                  display: flex;
+                  justify-content: space-between;
+                  align-items: center;
+                  margin-bottom: 6px;
+                "
+              >
+                <strong>2. Бизнес-ограничения (Лимиты и правила)</strong>
+                <button id="btn-univ-add-con" class="btn btn-outline small">
+                  + Ограничение
+                </button>
+              </div>
+              <div
+                id="univ-cons-wrap"
+                class="table-wrap"
+                style="max-height: 260px"
+              ></div>
+            </div>
+          </div>
+        </div>
+
+        <div id="univ-result-card" class="card hidden">
+          <div class="card-head">
+            <div>
+              <h3>Оптимальное решение и анализ узких мест (Shadow Prices)</h3>
+              <p class="card-sub" id="univ-res-sub">—</p>
+            </div>
+          </div>
+          <div
+            id="univ-insights"
+            style="
+              display: flex;
+              flex-direction: column;
+              gap: 6px;
+              margin-bottom: 12px;
+            "
+          ></div>
+          <div class="two-col">
+            <div class="table-wrap" style="max-height: 300px">
+              <table class="grid-table">
+                <thead>
+                  <tr>
+                    <th>Переменная</th>
+                    <th>Тип</th>
+                    <th>Оптимум</th>
+                    <th>Диапазон</th>
+                    <th>Вклад в цель</th>
+                    <th>Статус</th>
+                  </tr>
+                </thead>
+                <tbody id="univ-res-vars-tbody"></tbody>
+              </table>
+            </div>
+            <div class="table-wrap" style="max-height: 300px">
+              <table class="grid-table">
+                <thead>
+                  <tr>
+                    <th>Ограничение</th>
+                    <th>Факт (LHS)</th>
+                    <th>Лимит (RHS)</th>
+                    <th>Загрузка %</th>
+                    <th>Shadow Price (+1 ед.)</th>
+                  </tr>
+                </thead>
+                <tbody id="univ-res-cons-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
     </main>
 
     <!-- Нижняя панель листов рабочей книги (как в Optimacros / Excel) -->
@@ -879,6 +1077,9 @@
       </button>
       <button class="wb-tab" data-sheet="gantt">График Ганта и Причины</button>
       <button class="wb-tab" data-sheet="ai">Оптимизация и Нейросеть</button>
+      <button class="wb-tab" data-sheet="universal">
+        Конструктор бизнеса (MILP)
+      </button>
     </footer>
 
     <!-- Модалка маппинга Excel/CSV -->

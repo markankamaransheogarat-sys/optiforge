@@ -41,6 +41,8 @@ from app.io.spreadsheets import (
 )
 from app.olap.multicube import build_multicube_bundle
 from app.storage.repository import OptiForgeRepository
+from app.universal.models import UniversalModel, UniversalSolveResult
+from app.universal.solver import list_universal_templates, solve_universal_model
 
 router = APIRouter(prefix="/api", tags=["optiforge"])
 
@@ -687,3 +689,34 @@ async def get_olap_multicube(
         active_run=active_run,
         compare_run=compare_run,
     )
+
+
+# --- Universal Business & Financial Mix Optimizer (HiGHS LP/MILP + Nonlinear) ---
+
+
+@router.get("/universal/templates")
+async def get_universal_templates() -> list[UniversalModel]:
+    """Return optional reference business mix models (Banking Portfolio, Logistics Mix)."""
+    return list_universal_templates()
+
+
+@router.post("/universal/solve")
+async def solve_universal(model: UniversalModel, request: Request) -> UniversalSolveResult:
+    """Solve any arbitrary business/banking/resource allocation model using HiGHS LP/MILP."""
+    _, repo, _, _ = _deps(request)
+    res = solve_universal_model(model)
+    repo.record_script_log(
+        script_code="SOLVE_UNIVERSAL",
+        script_name=f"Универсальный солвер ({model.name})",
+        category="calc",
+        status="OK" if res.status in ("OPTIMAL", "FEASIBLE") else "ERROR",
+        duration_sec=res.runtime_sec,
+        rows_processed=len(model.variables),
+        summary=f"{res.solver_engine}: {res.status}, цель={res.objective_value}",
+        errors=(
+            [{"source_name": "UniversalSolver", "message": res.bottleneck_insights[0]}]
+            if res.status == "INFEASIBLE"
+            else []
+        ),
+    )
+    return res

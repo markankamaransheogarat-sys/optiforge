@@ -22,6 +22,7 @@ from app.domain.models import (
     OptimizationResult,
     ProblemDataset,
     SetupRule,
+    SupplierOffer,
 )
 
 _HEADER_ALIASES: dict[str, str] = {
@@ -138,6 +139,25 @@ _HEADER_ALIASES: dict[str, str] = {
     "поступление_время": "replenishment_min",
     "replenishment_qty": "replenishment_qty",
     "поступление_объем": "replenishment_qty",
+    "shelf_life_min": "shelf_life_min",
+    "срок_годности": "shelf_life_min",
+    "spoilage_cost_per_unit": "spoilage_cost_per_unit",
+    "стоимость_списания": "spoilage_cost_per_unit",
+    "max_storage_capacity": "max_storage_capacity",
+    "вместимость_склада": "max_storage_capacity",
+    "holding_cost_per_unit_hr": "holding_cost_per_unit_hr",
+    "стоимость_хранения_час": "holding_cost_per_unit_hr",
+    # Поставщики
+    "unit_price": "unit_price",
+    "цена": "unit_price",
+    "min_order_qty": "min_order_qty",
+    "мин_партия": "min_order_qty",
+    "max_order_qty": "max_order_qty",
+    "макс_партия": "max_order_qty",
+    "lead_time_min": "lead_time_min",
+    "срок_доставки": "lead_time_min",
+    "fixed_delivery_cost": "fixed_delivery_cost",
+    "стоимость_доставки": "fixed_delivery_cost",
 }
 
 _DT_FORMATS: tuple[str, ...] = (
@@ -385,9 +405,38 @@ def _parse_materials(records: list[dict[str, Any]], anchor: datetime | None) -> 
                 initial_stock=_to_float(rec.get("initial_stock"), 0.0) or 0.0,
                 replenishment_min=rep_min,
                 replenishment_qty=_to_float(rec.get("replenishment_qty"), 0.0) or 0.0,
+                shelf_life_min=_to_float(rec.get("shelf_life_min"), None),
+                spoilage_cost_per_unit=_to_float(rec.get("spoilage_cost_per_unit"), 0.0) or 0.0,
+                max_storage_capacity=_to_float(rec.get("max_storage_capacity"), None),
+                holding_cost_per_unit_hr=_to_float(rec.get("holding_cost_per_unit_hr"), 0.0) or 0.0,
             )
         )
     return materials
+
+
+def _parse_suppliers(records: list[dict[str, Any]], anchor: datetime | None) -> list[SupplierOffer]:
+    suppliers: list[SupplierOffer] = []
+    for idx, rec in enumerate(records, start=1):
+        s_id = str(rec.get("id") or f"ПОСТ-{idx}").strip()
+        name = str(rec.get("sku") or rec.get("name") or s_id).strip()
+        mat_id = str(rec.get("material_id") or "").strip()
+        if not mat_id:
+            raise SchemaImportError(f"Поставщики, строка {idx}: не указан 'material_id'")
+        lead_t = max(0.0, _parse_time_value(rec.get("lead_time_min"), anchor, 0.0) or 0.0)
+        suppliers.append(
+            SupplierOffer(
+                id=s_id,
+                name=name,
+                material_id=mat_id,
+                unit_price=_to_float(rec.get("unit_price"), 0.0) or 0.0,
+                min_order_qty=_to_float(rec.get("min_order_qty"), 0.0) or 0.0,
+                max_order_qty=_to_float(rec.get("max_order_qty"), 100_000.0) or 100_000.0,
+                lead_time_min=lead_t,
+                fixed_delivery_cost=_to_float(rec.get("fixed_delivery_cost"), 0.0) or 0.0,
+                shelf_life_min=_to_float(rec.get("shelf_life_min"), None),
+            )
+        )
+    return suppliers
 
 
 def _default_machines_for_jobs(
@@ -601,12 +650,14 @@ def parse_spreadsheet_upload(
     mach_recs = _pick_recs(("machines", "lines", "линии", "станки"))
     setup_recs = _pick_recs(("setuprules", "setup_rules", "setup", "changeovers", "переналадки"))
     mat_recs = _pick_recs(("materials", "inventory", "сырье", "сырьё"))
+    sup_recs = _pick_recs(("suppliers", "поставщики", "закупки"))
 
-    anchor = _detect_anchor_datetime([job_recs, mach_recs, mat_recs])
+    anchor = _detect_anchor_datetime([job_recs, mach_recs, mat_recs, sup_recs])
     jobs = _parse_jobs(job_recs, anchor)
     machines = _parse_machines(mach_recs, anchor) if mach_recs else _default_machines_for_jobs(jobs)
     setups = _parse_setup_rules(setup_recs) if setup_recs else []
     materials = _parse_materials(mat_recs, anchor) if mat_recs else []
+    suppliers = _parse_suppliers(sup_recs, anchor) if sup_recs else []
 
     return ProblemDataset(
         name=inferred_name,
@@ -616,6 +667,7 @@ def parse_spreadsheet_upload(
         jobs=jobs,
         setup_rules=setups,
         materials=materials,
+        suppliers=suppliers,
         weights=ObjectiveWeights(makespan_per_hour=0.0),
     )
 
@@ -726,7 +778,18 @@ def export_dataset_template_xlsx(dataset: ProblemDataset) -> bytes:
 
     ws_mat = wb.create_sheet("Materials")
     _style_sheet_header(
-        ws_mat, ["id", "name", "initial_stock", "replenishment_min", "replenishment_qty"]
+        ws_mat,
+        [
+            "id",
+            "name",
+            "initial_stock",
+            "replenishment_min",
+            "replenishment_qty",
+            "shelf_life_min",
+            "spoilage_cost_per_unit",
+            "max_storage_capacity",
+            "holding_cost_per_unit_hr",
+        ],
     )
     for mat in dataset.materials:
         ws_mat.append(
@@ -736,9 +799,42 @@ def export_dataset_template_xlsx(dataset: ProblemDataset) -> bytes:
                 mat.initial_stock,
                 mat.replenishment_min if mat.replenishment_min is not None else "",
                 mat.replenishment_qty,
+                mat.shelf_life_min if mat.shelf_life_min is not None else "",
+                mat.spoilage_cost_per_unit,
+                mat.max_storage_capacity if mat.max_storage_capacity is not None else "",
+                mat.holding_cost_per_unit_hr,
             ]
         )
     _autofit_columns(ws_mat)
+
+    ws_sup = wb.create_sheet("Suppliers")
+    _style_sheet_header(
+        ws_sup,
+        [
+            "id",
+            "name",
+            "material_id",
+            "unit_price",
+            "min_order_qty",
+            "max_order_qty",
+            "lead_time_min",
+            "fixed_delivery_cost",
+        ],
+    )
+    for sup in dataset.suppliers:
+        ws_sup.append(
+            [
+                sup.id,
+                sup.name,
+                sup.material_id,
+                sup.unit_price,
+                sup.min_order_qty,
+                sup.max_order_qty,
+                sup.lead_time_min,
+                sup.fixed_delivery_cost,
+            ]
+        )
+    _autofit_columns(ws_sup)
 
     buf = io.BytesIO()
     wb.save(buf)
@@ -794,6 +890,17 @@ def export_schedule_report_xlsx(result: OptimizationResult) -> bytes:
         ("Выполнение в срок / OTIF (%)", k.on_time_pct, f"Опоздавших заказов: {k.late_jobs_count}"),
         ("Средняя загрузка линий (%)", k.utilization_pct, ""),
         ("Дефицит сырья (ед.)", k.material_shortage_units, "0 = 100% обеспеченность сырьём"),
+        (
+            "Просрочка / Списание (ед.)",
+            k.material_spoilage_units,
+            f"Потери от списания: {k.spoilage_cost}",
+        ),
+        (
+            "Хранение на складе",
+            k.holding_cost,
+            f"Переполнение склада (ед.): {k.storage_overflow_units}",
+        ),
+        ("План закупок (MILP)", k.procurement_cost, f"Поставок: {len(result.procurement_plan)}"),
         (
             "Независимый аудит ограничений",
             "ПРОЙДЕН" if result.validation.is_valid else "ОШИБКИ",
@@ -925,6 +1032,36 @@ def export_schedule_report_xlsx(result: OptimizationResult) -> bytes:
             ]
         )
     _autofit_columns(ws_audit)
+
+    if result.procurement_plan:
+        ws_proc = wb.create_sheet("План_Закупок")
+        _style_sheet_header(
+            ws_proc,
+            [
+                "Поставщик (ID)",
+                "Название поставщика",
+                "Сырьё",
+                "Доставка (мин)",
+                "Объём закупки",
+                "Цена за ед.",
+                "Доставка (фикс.)",
+                "Итого стоимость",
+            ],
+        )
+        for po in result.procurement_plan:
+            ws_proc.append(
+                [
+                    po.supplier_id,
+                    po.supplier_name,
+                    po.material_id,
+                    po.delivery_min,
+                    po.quantity,
+                    po.unit_price,
+                    po.fixed_cost,
+                    po.total_cost,
+                ]
+            )
+        _autofit_columns(ws_proc)
 
     buf = io.BytesIO()
     wb.save(buf)

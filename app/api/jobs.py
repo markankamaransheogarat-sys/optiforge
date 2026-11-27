@@ -22,6 +22,7 @@ from app.engine.baselines import solve_baseline
 from app.engine.compiled import CompiledProblem, compile_problem
 from app.engine.evaluator import build_detailed_schedule, evaluate_solution
 from app.engine.neural import NeuroSchedulePolicy
+from app.engine.procurement import solve_optimal_procurement
 from app.engine.validator import validate_schedule
 from app.storage.repository import OptiForgeRepository
 
@@ -104,6 +105,9 @@ def execute_optimization_sync(
     kpis, machine_summaries, operations = build_detailed_schedule(
         compiled, run_out.best_sequences, risk_by_job=risk_map
     )
+    procurement_plan, proc_cost = solve_optimal_procurement(dataset, operations)
+    if procurement_plan:
+        kpis = kpis.model_copy(update={"procurement_cost": proc_cost})
     validation = validate_schedule(dataset, operations)
     total_runtime = round(time.monotonic() - t0, 3)
 
@@ -130,6 +134,7 @@ def execute_optimization_sync(
         operator_stats=run_out.operator_stats,
         baselines=baselines,
         neural_predictions=neural_models,
+        procurement_plan=procurement_plan,
         validation=validation,
         created_at=datetime.now(UTC).isoformat(),
     )

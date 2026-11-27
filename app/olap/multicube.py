@@ -34,6 +34,17 @@ def build_material_balance_timeline(
             )
 
     if run is not None:
+        for po in run.procurement_plan:
+            if po.material_id in mat_map and po.quantity > 0:
+                events.append(
+                    (
+                        po.delivery_min,
+                        po.material_id,
+                        po.quantity,
+                        f"Закупка: {po.supplier_name}",
+                        "PROCURE",
+                    )
+                )
         for op in run.operations:
             if op.material_id and op.material_qty > 0 and op.material_id in mat_map:
                 events.append(

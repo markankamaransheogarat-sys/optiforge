@@ -58,6 +58,31 @@ const JOB_TARGET_FIELDS = [
 const state = {
   datasets: [],
   templates: [],
+  universalTemplates: [],
+  universalModel: {
+    name: "Новая бизнес-модель",
+    sense: "maximize",
+    variables: [
+      {
+        id: "X1",
+        name: "Продукт / Направление 1",
+        var_type: "continuous",
+        lower_bound: 0,
+        upper_bound: 100,
+        obj_coeff: 10,
+        quad_coeff: 0,
+      },
+    ],
+    constraints: [
+      {
+        id: "LIM_1",
+        name: "Общий лимит ресурса",
+        operator: "<=",
+        rhs: 80,
+        coefficients: { X1: 1 },
+      },
+    ],
+  },
   activeDataset: null,
   activeResult: null,
   multicube: null,
@@ -978,6 +1003,23 @@ function renderEditorTable() {
         ["initial_stock", "Нач. остаток", "number"],
         ["replenishment_min", "Приход в (мин)", "nullable_number"],
         ["replenishment_qty", "Объём прихода", "number"],
+        ["shelf_life_min", "Срок годн. (мин)", "nullable_number"],
+        ["spoilage_cost_per_unit", "Штраф просрочки", "number"],
+        ["max_storage_capacity", "Макс. склад", "nullable_number"],
+        ["holding_cost_per_unit_hr", "Хранение/час", "number"],
+      ],
+    },
+    suppliers: {
+      rows: ds.suppliers || (ds.suppliers = []),
+      cols: [
+        ["id", "ID поставщ.", "text"],
+        ["name", "Поставщик", "text"],
+        ["material_id", "Сырьё (ID)", "text"],
+        ["unit_price", "Цена за ед.", "number"],
+        ["min_order_qty", "Мин. партия", "number"],
+        ["max_order_qty", "Макс. партия", "number"],
+        ["lead_time_min", "Срок дост. (мин)", "number"],
+        ["fixed_delivery_cost", "Фикс. доставка", "number"],
       ],
     },
   };
@@ -1030,6 +1072,32 @@ function renderEditorTable() {
   wrap.appendChild(tbl);
 }
 
+function renderProcurementPlan(res) {
+  const tbody = $("proc-plan-tbody");
+  if (!tbody) return;
+  tbody.innerHTML = "";
+  const plan = res.procurement_plan || [];
+  if (!plan.length) {
+    tbody.innerHTML = `<tr><td colspan="8" class="muted" style="text-align:center;padding:18px;">Поставщики (DIM_SUPPLIERS) в модели не заданы или закупка не требуется.</td></tr>`;
+    return;
+  }
+  const anchor = res.schedule_start_iso || null;
+  for (const po of plan) {
+    const tr = document.createElement("tr");
+    tr.innerHTML = `
+      <td class="mono">${fmtTimeOffset(po.delivery_min, anchor)}</td>
+      <td class="mono"><strong>${po.supplier_id}</strong></td>
+      <td>${po.supplier_name}</td>
+      <td class="mono">${po.material_id}</td>
+      <td class="mono"><strong>${po.quantity}</strong></td>
+      <td class="mono">${fmtCost(po.unit_price)}</td>
+      <td class="mono">${fmtCost(po.fixed_cost)}</td>
+      <td class="mono"><strong>${fmtCost(po.total_cost)}</strong></td>
+    `;
+    tbody.appendChild(tr);
+  }
+}
+
 function applyResult(res) {
   state.activeResult = res;
   $("btn-export-xlsx").disabled = false;
@@ -1037,6 +1105,7 @@ function applyResult(res) {
   renderGantt(res);
   renderMachineCards(res);
   renderOperationsTable(res);
+  renderProcurementPlan(res);
   renderConvergenceAndOperators(res);
   renderNeuralRadar(res);
 }
@@ -1557,13 +1626,29 @@ function wireEvents() {
         setup_min: 30,
         setup_cost: 0,
       });
-    } else {
+    } else if (state.activeSubtab === "materials") {
       ds.materials.push({
         id: `СЫРЬЁ-${ds.materials.length + 1}`,
         name: "Материал",
         initial_stock: 100,
         replenishment_min: null,
         replenishment_qty: 0,
+        shelf_life_min: null,
+        spoilage_cost_per_unit: 0,
+        max_storage_capacity: null,
+        holding_cost_per_unit_hr: 0,
+      });
+    } else {
+      ds.suppliers ||= [];
+      ds.suppliers.push({
+        id: `ПОСТ-${ds.suppliers.length + 1}`,
+        name: `Поставщик ${ds.suppliers.length + 1}`,
+        material_id: ds.materials[0]?.id || "СЫРЬЁ-1",
+        unit_price: 100,
+        min_order_qty: 0,
+        max_order_qty: 1000,
+        lead_time_min: 0,
+        fixed_delivery_cost: 0,
       });
     }
     renderEditorTable();
@@ -1815,12 +1900,278 @@ function wireEvents() {
   );
   $("btn-run-benchmark").addEventListener("click", runBenchmark);
   $("btn-train-neural").addEventListener("click", trainNeural);
+
+  // --- Универсальный конструктор бизнеса (HiGHS MILP / Nonlinear) ---
+  $("btn-univ-load-tmpl").addEventListener("click", () => {
+    const tid = $("univ-tmpl-select").value;
+    const found = state.universalTemplates.find((t) => t.id === tid);
+    if (!found) return;
+    state.universalModel = JSON.parse(JSON.stringify(found));
+    renderUniversalEditor();
+    toast(`Загружена модель «${found.name}»`);
+  });
+
+  $("btn-univ-new").addEventListener("click", () => {
+    state.universalModel = {
+      name: "Пользовательская модель",
+      sense: "maximize",
+      variables: [
+        {
+          id: "X1",
+          name: "Переменная 1",
+          var_type: "continuous",
+          lower_bound: 0,
+          upper_bound: 100,
+          obj_coeff: 1,
+          quad_coeff: 0,
+        },
+      ],
+      constraints: [
+        {
+          id: "C1",
+          name: "Ограничение 1",
+          operator: "<=",
+          rhs: 50,
+          coefficients: { X1: 1 },
+        },
+      ],
+    };
+    $("univ-result-card").classList.add("hidden");
+    renderUniversalEditor();
+  });
+
+  $("btn-univ-add-var").addEventListener("click", () => {
+    const n = state.universalModel.variables.length + 1;
+    state.universalModel.variables.push({
+      id: `X${n}`,
+      name: `Переменная ${n}`,
+      var_type: "continuous",
+      lower_bound: 0,
+      upper_bound: 100,
+      obj_coeff: 1,
+      quad_coeff: 0,
+    });
+    renderUniversalEditor();
+  });
+
+  $("btn-univ-add-con").addEventListener("click", () => {
+    const n = state.universalModel.constraints.length + 1;
+    state.universalModel.constraints.push({
+      id: `C${n}`,
+      name: `Ограничение ${n}`,
+      operator: "<=",
+      rhs: 100,
+      coefficients: {},
+    });
+    renderUniversalEditor();
+  });
+
+  $("btn-univ-solve").addEventListener("click", solveUniversal);
+}
+
+function formatCoeffString(coeffs) {
+  return Object.entries(coeffs || {})
+    .map(([k, v]) => `${k}:${v}`)
+    .join(", ");
+}
+
+function parseCoeffString(str) {
+  const out = {};
+  for (const part of String(str || "").split(",")) {
+    const [k, v] = part.split(":").map((s) => s.trim());
+    if (k && v !== undefined && !Number.isNaN(parseFloat(v))) {
+      out[k] = parseFloat(v);
+    }
+  }
+  return out;
+}
+
+async function loadUniversalTemplates() {
+  state.universalTemplates = await apiFetch("/api/universal/templates");
+  const sel = $("univ-tmpl-select");
+  sel.innerHTML = "";
+  for (const t of state.universalTemplates) {
+    sel.add(new Option(t.name, t.id));
+  }
+}
+
+function renderUniversalEditor() {
+  const m = state.universalModel;
+  $("univ-name").value = m.name;
+  $("univ-sense").value = m.sense;
+
+  // Variables table
+  const vWrap = $("univ-vars-wrap");
+  const vTbl = document.createElement("table");
+  vTbl.className = "grid-table";
+  vTbl.innerHTML = `<thead><tr><th>ID</th><th>Название</th><th>Тип</th><th>Min</th><th>Max</th><th>Цена/Доход</th><th>Квадр. риск</th><th></th></tr></thead>`;
+  const vTb = document.createElement("tbody");
+  m.variables.forEach((v, idx) => {
+    const tr = document.createElement("tr");
+    const addCell = (key, kind) => {
+      const td = document.createElement("td");
+      if (kind === "type") {
+        const s = document.createElement("select");
+        s.className = "cell-edit";
+        [
+          ["continuous", "Дробн."],
+          ["integer", "Целое"],
+          ["binary", "0/1"],
+        ].forEach(([val, lbl]) => s.add(new Option(lbl, val)));
+        s.value = v[key];
+        s.onchange = () => (v[key] = s.value);
+        td.appendChild(s);
+      } else {
+        const inp = document.createElement("input");
+        inp.className = "cell-edit";
+        inp.value = v[key] ?? 0;
+        inp.onchange = () =>
+          (v[key] =
+            kind === "number" ? parseFloat(inp.value) || 0 : inp.value.trim());
+        td.appendChild(inp);
+      }
+      tr.appendChild(td);
+    };
+    addCell("id", "text");
+    addCell("name", "text");
+    addCell("var_type", "type");
+    addCell("lower_bound", "number");
+    addCell("upper_bound", "number");
+    addCell("obj_coeff", "number");
+    addCell("quad_coeff", "number");
+    const tdDel = document.createElement("td");
+    const b = document.createElement("button");
+    b.className = "btn btn-outline small";
+    b.textContent = "×";
+    b.onclick = () => {
+      m.variables.splice(idx, 1);
+      renderUniversalEditor();
+    };
+    tdDel.appendChild(b);
+    tr.appendChild(tdDel);
+    vTb.appendChild(tr);
+  });
+  vTbl.appendChild(vTb);
+  vWrap.innerHTML = "";
+  vWrap.appendChild(vTbl);
+
+  // Constraints table
+  const cWrap = $("univ-cons-wrap");
+  const cTbl = document.createElement("table");
+  cTbl.className = "grid-table";
+  cTbl.innerHTML = `<thead><tr><th>ID</th><th>Правило / Ограничение</th><th>Знак</th><th>Лимит (RHS)</th><th>Коэффициенты (ID:вес)</th><th></th></tr></thead>`;
+  const cTb = document.createElement("tbody");
+  m.constraints.forEach((c, idx) => {
+    const tr = document.createElement("tr");
+    const addInp = (key, kind) => {
+      const td = document.createElement("td");
+      if (kind === "op") {
+        const s = document.createElement("select");
+        s.className = "cell-edit";
+        ["<=", ">=", "=="].forEach((op) => s.add(new Option(op, op)));
+        s.value = c[key];
+        s.onchange = () => (c[key] = s.value);
+        td.appendChild(s);
+      } else {
+        const inp = document.createElement("input");
+        inp.className = "cell-edit";
+        inp.value =
+          kind === "coeffs" ? formatCoeffString(c[key]) : (c[key] ?? "");
+        inp.onchange = () => {
+          if (kind === "coeffs") c[key] = parseCoeffString(inp.value);
+          else if (kind === "number") c[key] = parseFloat(inp.value) || 0;
+          else c[key] = inp.value.trim();
+        };
+        td.appendChild(inp);
+      }
+      tr.appendChild(td);
+    };
+    addInp("id", "text");
+    addInp("name", "text");
+    addInp("operator", "op");
+    addInp("rhs", "number");
+    addInp("coefficients", "coeffs");
+    const tdDel = document.createElement("td");
+    const b = document.createElement("button");
+    b.className = "btn btn-outline small";
+    b.textContent = "×";
+    b.onclick = () => {
+      m.constraints.splice(idx, 1);
+      renderUniversalEditor();
+    };
+    tdDel.appendChild(b);
+    tr.appendChild(tdDel);
+    cTb.appendChild(tr);
+  });
+  cTbl.appendChild(cTb);
+  cWrap.innerHTML = "";
+  cWrap.appendChild(cTbl);
+}
+
+async function solveUniversal() {
+  state.universalModel.name = $("univ-name").value.trim() || "Бизнес-модель";
+  state.universalModel.sense = $("univ-sense").value;
+  $("univ-status-bar").textContent = "Расчёт оптимума...";
+  try {
+    const res = await apiFetch("/api/universal/solve", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(state.universalModel),
+    });
+    await loadScriptLogs();
+    $("univ-status-bar").textContent =
+      `${res.status} • ${res.solver_engine} • Цель=${fmtCost(res.objective_value)} (${res.runtime_sec}с)`;
+    $("univ-result-card").classList.remove("hidden");
+    $("univ-res-sub").textContent =
+      `Решатель: ${res.solver_engine} • Статус: ${res.status} • Значение цели: ${fmtCost(res.objective_value)} • Время: ${res.runtime_sec}с`;
+    $("univ-insights").innerHTML = res.bottleneck_insights
+      .map(
+        (msg) =>
+          `<div class="tag tag-warn" style="padding:6px 10px;white-space:normal;">${msg}</div>`,
+      )
+      .join("");
+
+    const vTb = $("univ-res-vars-tbody");
+    vTb.innerHTML = "";
+    for (const v of res.variables) {
+      const tr = document.createElement("tr");
+      tr.innerHTML = `
+        <td><strong>${v.name}</strong> <span class="muted mono">(${v.id})</span></td>
+        <td class="mono">${v.var_type}</td>
+        <td class="mono"><strong>${v.value}</strong></td>
+        <td class="mono">[${v.lower_bound}; ${v.upper_bound}]</td>
+        <td class="mono">${fmtCost(v.contribution)}</td>
+        <td><span class="tag ${v.bound_status === "INTERIOR" ? "tag-ok" : "tag-neutral"}">${v.bound_status}</span></td>
+      `;
+      vTb.appendChild(tr);
+    }
+
+    const cTb = $("univ-res-cons-tbody");
+    cTb.innerHTML = "";
+    for (const c of res.constraints) {
+      const tr = document.createElement("tr");
+      tr.innerHTML = `
+        <td><strong>${c.name}</strong></td>
+        <td class="mono">${c.lhs}</td>
+        <td class="mono">${c.operator} ${c.rhs}</td>
+        <td class="mono">${c.utilization_pct}% ${c.is_binding ? '<span class="tag tag-err">УЗКОЕ МЕСТО</span>' : ""}</td>
+        <td class="mono">${c.shadow_price !== null ? c.shadow_price : "—"}</td>
+      `;
+      cTb.appendChild(tr);
+    }
+    toast(`Оптимум найден: ${fmtCost(res.objective_value)}`);
+  } catch (err) {
+    $("univ-status-bar").textContent = "Ошибка";
+    toast(err.message, "err");
+  }
 }
 
 (async function init() {
   wireEvents();
   try {
     await loadTemplates();
+    await loadUniversalTemplates();
+    renderUniversalEditor();
     await loadNeuralStatus();
     await loadScriptLogs();
     const hasDatasets = await loadDatasets();

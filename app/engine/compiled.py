@@ -64,6 +64,10 @@ class CompiledProblem:
     mat_initial_stock: tuple[float, ...]
     mat_replenish_min: tuple[float, ...]  # -1.0 if none
     mat_replenish_qty: tuple[float, ...]
+    mat_shelf_life: tuple[float, ...]  # -1.0 if non-perishable
+    mat_spoilage_cost: tuple[float, ...]
+    mat_max_cap: tuple[float, ...]  # -1.0 if uncapped
+    mat_holding_cost_hr: tuple[float, ...]
 
     weights: ObjectiveWeights
     source_dataset: ProblemDataset
@@ -212,6 +216,12 @@ def compile_problem(dataset: ProblemDataset) -> CompiledProblem:
             "Circular technological dependency detected in predecessor_ids"
         )
 
+    for sup in dataset.suppliers:
+        if sup.material_id not in material_id_to_idx:
+            raise DatasetValidationError(
+                f"Supplier '{sup.id}' references unknown material '{sup.material_id}'"
+            )
+
     return CompiledProblem(
         num_machines=num_machines,
         num_jobs=num_jobs,
@@ -260,6 +270,16 @@ def compile_problem(dataset: ProblemDataset) -> CompiledProblem:
             for mat in dataset.materials
         ),
         mat_replenish_qty=tuple(mat.replenishment_qty for mat in dataset.materials),
+        mat_shelf_life=tuple(
+            mat.shelf_life_min if mat.shelf_life_min is not None else -1.0
+            for mat in dataset.materials
+        ),
+        mat_spoilage_cost=tuple(mat.spoilage_cost_per_unit for mat in dataset.materials),
+        mat_max_cap=tuple(
+            mat.max_storage_capacity if mat.max_storage_capacity is not None else -1.0
+            for mat in dataset.materials
+        ),
+        mat_holding_cost_hr=tuple(mat.holding_cost_per_unit_hr for mat in dataset.materials),
         weights=dataset.weights,
         source_dataset=dataset,
     )
