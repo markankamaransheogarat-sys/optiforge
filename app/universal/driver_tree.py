@@ -19,10 +19,12 @@ from app.universal.solver import solve_universal_model
 from app.universal.templates import list_universal_templates
 
 
-def build_holding_driver_tree(repo: OptiForgeRepository) -> DriverTreeResponse:
+def build_holding_driver_tree(
+    repo: OptiForgeRepository, workspace_id: str | None = None
+) -> DriverTreeResponse:
     """Build real-time consolidated operational-financial Value Driver Tree."""
     templates = {t.domain_category: t for t in list_universal_templates()}
-    saved = repo.list_universal_models()
+    saved = repo.list_universal_models(workspace_id=workspace_id)
     domain_results: dict[str, UniversalSolveResult] = {}
 
     # Prefer user's latest saved result for each domain
@@ -48,7 +50,7 @@ def build_holding_driver_tree(repo: OptiForgeRepository) -> DriverTreeResponse:
     aps_cost = 0.0
     aps_tard = 0.0
     aps_spoil = 0.0
-    for ds in repo.list_datasets():
+    for ds in repo.list_datasets(workspace_id=workspace_id):
         runs = repo.list_runs(ds.id, limit=1)
         if runs:
             aps = repo.get_run(runs[0]["run_id"])
@@ -277,7 +279,9 @@ def apply_top_down_breakback(req: BreakbackRequest) -> BreakbackResponse:
     )
 
 
-def run_cascade_compare_matrix(repo: OptiForgeRepository) -> CascadeMatrixResponse:
+def run_cascade_compare_matrix(
+    repo: OptiForgeRepository, workspace_id: str | None = None
+) -> CascadeMatrixResponse:
     """Simultaneously evaluate Stress (0.75x), Baseline (1.0x) and Upside (1.25x) cascades."""
     specs = [
         ("Кризис (-25%)", 0.75),
@@ -288,6 +292,7 @@ def run_cascade_compare_matrix(repo: OptiForgeRepository) -> CascadeMatrixRespon
         run_ibp_cascade(
             IBPCascadeRequest(scenario_label=lbl, sales_demand_multiplier=mult),
             repo,
+            workspace_id=workspace_id,
         )
         for lbl, mult in specs
     ]

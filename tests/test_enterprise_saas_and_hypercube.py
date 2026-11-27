@@ -197,6 +197,39 @@ def test_multitenant_workspace_isolation_async_jobs_sso_and_erp_connector(tmp_pa
         assert r_put_c.status_code == 200
         assert client.get("/api/ibp/canvas", headers=sib_hdr).json()["nodes"][0]["x"] == 120.0
 
+        # Audit trail, Cockpit & IBP Links remain isolated per workspace + support custom canvas block IDs
+        tmpls = client.get("/api/universal/templates", headers=sib_hdr).json()
+        m_sib = dict(tmpls[0], id="sib_model_1")
+        assert client.post("/api/universal/models", headers=sib_hdr, json=m_sib).status_code == 200
+
+        assert len(client.get("/api/audit-trail", headers=sib_hdr).json()) >= 1
+        assert len(client.get("/api/audit-trail", headers=sso_hdr).json()) == 0
+        sib_cockpit = client.get("/api/executive/cockpit", headers=sib_hdr).json()
+        def_cockpit = client.get("/api/executive/cockpit", headers=sso_hdr).json()
+        assert len(sib_cockpit["saved_models"]) == 1
+        assert len(def_cockpit["saved_models"]) == 0
+
+        r_links = client.put(
+            "/api/ibp/links",
+            headers=sib_hdr,
+            json=[
+                {
+                    "id": "L_CUSTOM_NODE",
+                    "name": "Custom Block -> FP&A",
+                    "source_domain": "custom_hub_7",
+                    "source_metric": "sum_vars",
+                    "target_domain": "fpa",
+                    "target_constraint_id": "CAP_SUPPLY",
+                    "multiplier": 1.0,
+                    "offset": 0.0,
+                }
+            ],
+        )
+        assert r_links.status_code == 200
+        assert len(client.get("/api/ibp/links", headers=sib_hdr).json()) == 1
+        assert len(client.get("/api/ibp/links", headers=sso_hdr).json()) == 4
+        assert client.post("/api/ibp/cascade/run", headers=sib_hdr, json={}).status_code == 200
+
 
 @pytest.mark.asyncio
 async def test_odata_value_array_unwrap(monkeypatch: pytest.MonkeyPatch) -> None:

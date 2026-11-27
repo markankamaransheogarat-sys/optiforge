@@ -227,9 +227,9 @@ class IBPLinkRule(BaseModel):
 
     id: str = Field(..., min_length=1, max_length=64)
     name: str = Field(..., min_length=1, max_length=160)
-    source_domain: DomainCategory
+    source_domain: str = Field(..., min_length=1, max_length=64)
     source_metric: str = Field(default="sum_vars", max_length=80)
-    target_domain: DomainCategory
+    target_domain: str = Field(..., min_length=1, max_length=64)
     target_constraint_id: str = Field(..., min_length=1, max_length=80)
     multiplier: float = 1.0
     offset: float = 0.0

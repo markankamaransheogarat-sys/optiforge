@@ -1748,6 +1748,12 @@
                 <button id="btn-breakback-run" class="btn btn-charcoal small">
                   ↘ Разнести цель (Breakback)
                 </button>
+                <button
+                  id="btn-breakback-apply"
+                  class="btn btn-primary small hidden"
+                >
+                  ✓ Зафиксировать в модели
+                </button>
               </div>
             </div>
             <div
@@ -1938,10 +1944,20 @@
               <select
                 id="hc-preset-select"
                 class="ctrl-select small"
-                style="min-width: 240px"
+                style="min-width: 220px"
               ></select>
               <button id="btn-hc-load-preset" class="btn btn-outline small">
                 Загрузить пресет
+              </button>
+              <select
+                id="hc-saved-select"
+                class="ctrl-select small"
+                style="min-width: 190px"
+              >
+                <option value="">— Сохранённые кубы —</option>
+              </select>
+              <button id="btn-hc-load-saved" class="btn btn-outline small">
+                Открыть куб
               </button>
               <button id="btn-hc-save" class="btn btn-outline small">
                 💾 Сохранить куб
@@ -2083,6 +2099,39 @@
             </div>
           </div>
 
+          <div style="margin-bottom: 12px">
+            <div
+              style="
+                display: flex;
+                justify-content: space-between;
+                align-items: center;
+                margin-bottom: 6px;
+              "
+            >
+              <strong style="font-size: 12.5px"
+                >Точечные исключения ячеек (Cell Overrides: VAL / OBJ / LB /
+                UB)</strong
+              >
+              <button id="btn-hc-add-override" class="btn btn-outline small">
+                + Ячейка
+              </button>
+            </div>
+            <div class="table-wrap" style="max-height: 150px">
+              <table class="grid-table">
+                <thead>
+                  <tr>
+                    <th>
+                      Ключ ячейки (<span class="mono">ТИП|ПОКАЗ|СРЕЗ|ПЕР</span>)
+                    </th>
+                    <th>Значение</th>
+                    <th></th>
+                  </tr>
+                </thead>
+                <tbody id="hc-overrides-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+
           <!-- Solved N-D Results -->
           <div
             id="hc-results-box"
@@ -2105,6 +2154,13 @@
                 class="muted mono"
                 style="font-size: 12px"
               ></span>
+              <button
+                id="btn-hc-export-csv"
+                class="btn btn-outline small"
+                style="margin-left: auto"
+              >
+                📥 Экспорт Hypercube (CSV)
+              </button>
             </div>
 
             <div class="two-col">

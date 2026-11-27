@@ -496,6 +496,8 @@
     }
   }
 
+  let lastBreakbackRep = null;
+
   async function runTopDownBreakback() {
     if (!state.universalModel) {
       return toast("Откройте или выберите шаблон модели", "err");
@@ -523,9 +525,11 @@
           mode,
         }),
       });
+      lastBreakbackRep = rep;
       const wrap = byId("breakback-wrap");
       const tbody = byId("breakback-tbody");
       if (wrap) wrap.classList.remove("hidden");
+      byId("btn-breakback-apply")?.classList.remove("hidden");
       if (tbody) {
         tbody.innerHTML = (rep.allocations || [])
           .map(
@@ -549,6 +553,22 @@
     }
   }
 
+  function applyBreakbackToModel() {
+    if (!lastBreakbackRep || !state.universalModel) return;
+    const byVarId = {};
+    for (const a of lastBreakbackRep.allocations || []) {
+      byVarId[a.id] = a.new_value;
+    }
+    for (const v of state.universalModel.variables || []) {
+      if (v.id in byVarId) {
+        v.lower_bound = byVarId[v.id];
+        v.upper_bound = byVarId[v.id];
+      }
+    }
+    if (typeof renderUniversalEditor === "function") renderUniversalEditor();
+    toast("Значения Breakback зафиксированы в границах [LB=UB] модели");
+  }
+
   function wireExtensions() {
     byId("btn-cascade-matrix")?.addEventListener("click", runCascadeMatrix);
     byId("btn-vdt-reload")?.addEventListener("click", () =>
@@ -557,6 +577,10 @@
     byId("btn-audit-refresh")?.addEventListener("click", loadAuditTrail);
     byId("btn-univ-wf-set")?.addEventListener("click", transitionWorkflow);
     byId("btn-breakback-run")?.addEventListener("click", runTopDownBreakback);
+    byId("btn-breakback-apply")?.addEventListener(
+      "click",
+      applyBreakbackToModel,
+    );
     byId("btn-cockpit-refresh")?.addEventListener("click", () => {
       loadDriverTree(false);
       loadAuditTrail();
@@ -646,6 +670,7 @@
     loadAuditTrail();
     loadWorkspaces();
     loadHypercubePresets();
+    loadSavedHypercubes();
     loadArchCanvas();
 
     // ---------- 9. Multi-Tenant Workspaces & SaaS Architecture ----------
@@ -655,7 +680,11 @@
       toast(`Переключён воркспейс: ${ws}`);
       if (typeof loadDatasets === "function") await loadDatasets();
       if (typeof loadCockpit === "function") await loadCockpit();
+      if (typeof loadUniversalModels === "function")
+        await loadUniversalModels();
       await loadDriverTree(true);
+      await loadAuditTrail();
+      await loadSavedHypercubes();
       await loadArchCanvas();
     });
 
@@ -676,6 +705,12 @@
         await loadWorkspaces();
         if (typeof loadDatasets === "function") await loadDatasets();
         if (typeof loadCockpit === "function") await loadCockpit();
+        if (typeof loadUniversalModels === "function")
+          await loadUniversalModels();
+        await loadDriverTree(true);
+        await loadAuditTrail();
+        await loadSavedHypercubes();
+        await loadArchCanvas();
         toast(`Создан и выбран контур «${created.name}»`);
       } catch (err) {
         toast(err.message, "err");
@@ -790,6 +825,20 @@
         toast(`Загружен гиперкуб «${activeCube.name}»`);
       }
     });
+
+    byId("btn-hc-load-saved")?.addEventListener(
+      "click",
+      loadSelectedSavedHypercube,
+    );
+    byId("btn-hc-add-override")?.addEventListener("click", () => {
+      if (!activeCube) return;
+      if (!activeCube.cell_overrides) activeCube.cell_overrides = {};
+      const mId = activeCube.measures[0]?.id || "PROD";
+      const key = `UB|${mId}|*|${activeCube.periods[0] || "М1"}`;
+      activeCube.cell_overrides[key] = 100;
+      renderHypercubeEditor();
+    });
+    byId("btn-hc-export-csv")?.addEventListener("click", exportHypercubeCsv);
 
     byId("btn-hc-add-dim")?.addEventListener("click", () => {
       if (!activeCube) return;
@@ -1010,6 +1059,39 @@
   // ---------- N-D Hypercube Constructor Helpers ----------
   let hcPresets = [];
   let activeCube = null;
+  let lastHypercubeResult = null;
+
+  async function loadSavedHypercubes() {
+    const sel = byId("hc-saved-select");
+    if (!sel) return;
+    try {
+      const rows = await apiFetch("/api/hypercubes");
+      sel.innerHTML =
+        '<option value="">— Сохранённые кубы —</option>' +
+        (rows || [])
+          .map(
+            (r) =>
+              `<option value="${esc(r.id)}">${esc(r.name)} (${r.periods_count} пер.)</option>`,
+          )
+          .join("");
+    } catch {
+      /* ignore */
+    }
+  }
+
+  async function loadSelectedSavedHypercube() {
+    const cid = byId("hc-saved-select")?.value;
+    if (!cid) return toast("Выберите сохранённый куб из списка", "err");
+    try {
+      const data = await apiFetch(`/api/hypercubes/${encodeURIComponent(cid)}`);
+      activeCube = data.hypercube;
+      renderHypercubeEditor();
+      if (data.last_result) renderHypercubeResults(data.last_result);
+      toast(`Открыт гиперкуб «${activeCube.name}»`);
+    } catch (err) {
+      toast(err.message, "err");
+    }
+  }
 
   async function loadHypercubePresets() {
     try {
@@ -1142,7 +1224,11 @@
             m.kind === "formula"
               ? `<input class="cell-edit mono" data-hm-i="${idx}" data-hm-f="formula_expr" value="${esc(m.formula_expr || "")}" placeholder="SALES * 85 - PROD * 42" />`
               : m.kind === "rolling_stock"
-                ? `<span class="mono muted" style="font-size:11px">IN:${esc(m.inflow_measure || "—")} / OUT:${esc(m.outflow_measure || "—")} / нач:${esc(JSON.stringify(m.initial_stock || {}))}</span>`
+                ? `<div style="display:flex;gap:4px;">
+                     <input class="cell-edit mono" style="max-width:72px" title="Приток (+)" data-hm-i="${idx}" data-hm-f="inflow_measure" value="${esc(m.inflow_measure || "")}" placeholder="IN" />
+                     <input class="cell-edit mono" style="max-width:72px" title="Отток (-)" data-hm-i="${idx}" data-hm-f="outflow_measure" value="${esc(m.outflow_measure || "")}" placeholder="OUT" />
+                     <input class="cell-edit mono" style="min-width:110px" title="Нач. остаток JSON" data-hm-i="${idx}" data-hm-f="initial_stock" value="${esc(JSON.stringify(m.initial_stock || {}))}" />
+                   </div>`
                 : "—";
           return `
             <tr>
@@ -1180,6 +1266,14 @@
             ].includes(f)
           ) {
             m[f] = Number(inp.value) || 0;
+          } else if (f === "initial_stock") {
+            try {
+              m.initial_stock = JSON.parse(inp.value || "{}");
+            } catch {
+              toast("Некорректный JSON начальных остатков", "err");
+            }
+          } else if (f === "inflow_measure" || f === "outflow_measure") {
+            m[f] = inp.value.trim() || null;
           } else {
             m[f] = inp.value;
             if (f === "kind") renderHypercubeEditor();
@@ -1193,9 +1287,50 @@
         }),
       );
     }
+
+    const ovTb = byId("hc-overrides-tbody");
+    if (ovTb) {
+      const entries = Object.entries(activeCube.cell_overrides || {});
+      ovTb.innerHTML = entries
+        .map(
+          ([k, val], idx) => `
+          <tr>
+            <td><input class="cell-edit mono" data-ho-old="${esc(k)}" data-ho-f="key" value="${esc(k)}" /></td>
+            <td><input type="number" step="0.1" class="cell-edit mono" data-ho-key="${esc(k)}" data-ho-f="val" value="${val}" /></td>
+            <td><button class="btn btn-outline small" data-ho-del="${idx}">✕</button></td>
+          </tr>
+        `,
+        )
+        .join("");
+      ovTb.querySelectorAll("input").forEach((inp) =>
+        inp.addEventListener("change", () => {
+          if (!activeCube.cell_overrides) activeCube.cell_overrides = {};
+          if (inp.dataset.hoF === "val") {
+            activeCube.cell_overrides[inp.dataset.hoKey] =
+              Number(inp.value) || 0;
+          } else {
+            const oldK = inp.dataset.hoOld;
+            const newK = inp.value.trim();
+            const curVal = activeCube.cell_overrides[oldK] ?? 0;
+            delete activeCube.cell_overrides[oldK];
+            if (newK) activeCube.cell_overrides[newK] = curVal;
+            renderHypercubeEditor();
+          }
+        }),
+      );
+      ovTb.querySelectorAll("[data-ho-del]").forEach((btn) =>
+        btn.addEventListener("click", () => {
+          const keys = Object.keys(activeCube.cell_overrides || {});
+          const k = keys[Number(btn.dataset.hoDel)];
+          if (k) delete activeCube.cell_overrides[k];
+          renderHypercubeEditor();
+        }),
+      );
+    }
   }
 
   function renderHypercubeResults(res) {
+    lastHypercubeResult = res;
     const box = byId("hc-results-box");
     if (!box || !res) return;
     box.classList.remove("hidden");
@@ -1257,6 +1392,8 @@
         });
         activeCube = out.hypercube;
         res = out.result;
+        await loadSavedHypercubes();
+        await loadAuditTrail();
         toast(`Гиперкуб «${activeCube.name}» сохранён в воркспейс`);
       } else {
         res = await apiFetch("/api/hypercubes/solve", {
@@ -1272,6 +1409,35 @@
     } catch (err) {
       toast(err.message, "err");
     }
+  }
+
+  function exportHypercubeCsv() {
+    if (!lastHypercubeResult) {
+      return toast("Сначала выполните расчёт гиперкуба", "err");
+    }
+    const res = lastHypercubeResult;
+    const measures = activeCube?.measures || [];
+    const mIds = measures.map((m) => m.id);
+    const lines = [["Срез", "Период", ...mIds].join(";")];
+    for (const c of res.cells || []) {
+      lines.push(
+        [
+          `"${String(c.slice_key).replace(/"/g, '""')}"`,
+          c.period,
+          ...mIds.map((id) => c.values[id] ?? 0),
+        ].join(";"),
+      );
+    }
+    const blob = new Blob(["\uFEFF" + lines.join("\n")], {
+      type: "text/csv;charset=utf-8",
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${activeCube?.id || "hypercube"}_results.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+    toast("Выгрузка Hypercube в CSV готова");
   }
 
   async function solveHypercubeAsync() {

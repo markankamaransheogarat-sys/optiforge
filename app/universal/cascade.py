@@ -67,9 +67,19 @@ def default_ibp_links() -> list[IBPLinkRule]:
     ]
 
 
-def get_persisted_ibp_links(repo: OptiForgeRepository) -> list[IBPLinkRule]:
+def _links_kv_key(workspace_id: str | None) -> str:
+    return (
+        "ibp_links"
+        if (not workspace_id or workspace_id == "default")
+        else f"ibp_links_{workspace_id}"
+    )
+
+
+def get_persisted_ibp_links(
+    repo: OptiForgeRepository, workspace_id: str | None = None
+) -> list[IBPLinkRule]:
     """Return user-customized IBP causal links if saved, else defaults."""
-    raw = repo.get_kv("ibp_links")
+    raw = repo.get_kv(_links_kv_key(workspace_id))
     if isinstance(raw, list) and raw:
         try:
             return [IBPLinkRule.model_validate(item) for item in raw]
@@ -79,19 +89,21 @@ def get_persisted_ibp_links(repo: OptiForgeRepository) -> list[IBPLinkRule]:
 
 
 def save_persisted_ibp_links(
-    repo: OptiForgeRepository, links: list[IBPLinkRule]
+    repo: OptiForgeRepository, links: list[IBPLinkRule], workspace_id: str | None = None
 ) -> list[IBPLinkRule]:
     """Persist customized causal links across holding domains in SQLite."""
-    repo.save_kv("ibp_links", [lnk.model_dump() for lnk in links])
+    repo.save_kv(_links_kv_key(workspace_id), [lnk.model_dump() for lnk in links])
     return links
 
 
-def _resolve_domain_models(repo: OptiForgeRepository) -> dict[str, UniversalModel]:
+def _resolve_domain_models(
+    repo: OptiForgeRepository, workspace_id: str | None = None
+) -> dict[str, UniversalModel]:
     """Prefer user's persisted model for each domain, falling back to base industry templates."""
     models: dict[str, UniversalModel] = {
         t.domain_category: t.model_copy(deep=True) for t in list_universal_templates()
     }
-    for summary in repo.list_universal_models():
+    for summary in repo.list_universal_models(workspace_id=workspace_id):
         # list_universal_models is sorted newest-first; keep first custom model per domain
         if summary.domain_category in models and summary.id:
             saved_m, _ = repo.get_universal_model(summary.id)
@@ -114,11 +126,16 @@ def _extract_source_metric(res: UniversalSolveResult, metric: str) -> float:
 def run_ibp_cascade(
     req: IBPCascadeRequest,
     repo: OptiForgeRepository,
+    workspace_id: str | None = None,
 ) -> IBPCascadeResponse:
     """Execute end-to-end holding cascade: Sales -> Rail Fleet & Logistics & HR -> FP&A."""
     t0 = time.monotonic()
-    models = _resolve_domain_models(repo)
-    links = req.links if req.links is not None else get_persisted_ibp_links(repo)
+    models = _resolve_domain_models(repo, workspace_id=workspace_id)
+    links = (
+        req.links
+        if req.links is not None
+        else get_persisted_ibp_links(repo, workspace_id=workspace_id)
+    )
     order = ["sales_sop", "rail_fleet", "logistics", "hr_wfm", "fpa"]
 
     # Scale Sales S&OP capacity & upper demand bounds by sales_demand_multiplier

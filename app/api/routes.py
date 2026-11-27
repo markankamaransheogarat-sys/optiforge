@@ -1099,6 +1099,7 @@ async def transition_model_workflow(
         field=saved.name,
         old_value=old_status,
         new_value=req.status,
+        workspace_id=_workspace_id(request),
     )
     return saved
 
@@ -1116,35 +1117,35 @@ async def universal_top_down_breakback(req: BreakbackRequest) -> BreakbackRespon
 async def get_default_ibp_links(request: Request) -> list[IBPLinkRule]:
     """Return persisted (or default) causal links across Sales, Fleet, Logistics, HR & FP&A."""
     _, repo, _, _ = _deps(request)
-    return get_persisted_ibp_links(repo)
+    return get_persisted_ibp_links(repo, workspace_id=_workspace_id(request))
 
 
 @router.put("/ibp/links")
 async def update_ibp_links(links: list[IBPLinkRule], request: Request) -> list[IBPLinkRule]:
     """Save customized cross-domain causal links for the Enterprise IBP Cascade."""
     _, repo, _, _ = _deps(request)
-    return save_persisted_ibp_links(repo, links)
+    return save_persisted_ibp_links(repo, links, workspace_id=_workspace_id(request))
 
 
 @router.post("/ibp/cascade/compare-matrix")
 async def ibp_cascade_compare_matrix(request: Request) -> CascadeMatrixResponse:
     """Kinaxis-style parallel 3-scenario evaluation (0.75x Stress vs 1.0x Base vs 1.25x Upside)."""
     _, repo, _, _ = _deps(request)
-    return run_cascade_compare_matrix(repo)
+    return run_cascade_compare_matrix(repo, workspace_id=_workspace_id(request))
 
 
 @router.get("/executive/driver-tree")
 async def get_executive_driver_tree(request: Request) -> DriverTreeResponse:
     """Return consolidated Value Driver Tree linking operational drivers to holding EBITDA."""
     _, repo, _, _ = _deps(request)
-    return build_holding_driver_tree(repo)
+    return build_holding_driver_tree(repo, workspace_id=_workspace_id(request))
 
 
 @router.get("/audit-trail")
 async def get_governance_audit_trail(request: Request, limit: int = 50) -> list[AuditTrailEntry]:
     """Return immutable cell & workflow governance audit history."""
     _, repo, _, _ = _deps(request)
-    return repo.list_audit_trail(limit=max(1, min(limit, 200)))
+    return repo.list_audit_trail(limit=max(1, min(limit, 200)), workspace_id=_workspace_id(request))
 
 
 # --- RBAC Authentication & Users ---
@@ -1245,7 +1246,7 @@ async def execute_ibp_cascade(
 ) -> IBPCascadeResponse:
     """Run an end-to-end holding cascade: Sales -> Fleet, Logistics, HR -> FP&A."""
     _, repo, _, _ = _deps(request)
-    res = run_ibp_cascade(req, repo)
+    res = run_ibp_cascade(req, repo, workspace_id=_workspace_id(request))
     repo.record_script_log(
         script_code="IBP_CASCADE",
         script_name=f"Сквозной IBP-каскад ({req.scenario_label}, x{req.sales_demand_multiplier:.2f})",
@@ -1270,7 +1271,7 @@ async def execute_ibp_cascade(
 async def get_executive_cockpit(request: Request) -> ExecutiveCockpitResponse:
     """Return unified C-level health lights, top bottlenecks, and active saved models."""
     _, repo, _, _ = _deps(request)
-    return build_executive_cockpit(repo)
+    return build_executive_cockpit(repo, workspace_id=_workspace_id(request))
 
 
 @router.post("/copilot/analyze")

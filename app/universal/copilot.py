@@ -76,11 +76,13 @@ def _call_openai_compat(
     return None
 
 
-def build_executive_cockpit(repo: OptiForgeRepository) -> ExecutiveCockpitResponse:
+def build_executive_cockpit(
+    repo: OptiForgeRepository, workspace_id: str | None = None
+) -> ExecutiveCockpitResponse:
     """Aggregate live status across APS factory runs and saved multi-domain models."""
     now_iso = datetime.now(UTC).isoformat()
-    datasets = repo.list_datasets()
-    saved_models = repo.list_universal_models()
+    datasets = repo.list_datasets(workspace_id=workspace_id)
+    saved_models = repo.list_universal_models(workspace_id=workspace_id)
 
     # Collect latest APS run across user datasets
     latest_aps: OptimizationResult | None = None

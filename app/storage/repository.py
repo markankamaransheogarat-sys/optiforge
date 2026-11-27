@@ -180,7 +180,7 @@ class OptiForgeRepository:
                 """
             )
             # Idempotent multi-tenant workspace column migrations for existing databases
-            for tbl in ("datasets", "universal_models"):
+            for tbl in ("datasets", "universal_models", "audit_trail"):
                 cols = {r["name"] for r in conn.execute(f"PRAGMA table_info({tbl})").fetchall()}
                 if "workspace_id" not in cols:
                     conn.execute(
@@ -513,10 +513,11 @@ class OptiForgeRepository:
             )
             conn.execute(
                 """
-                INSERT INTO audit_trail (entity_type, entity_id, actor, action, field, old_value, new_value, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO audit_trail (workspace_id, entity_type, entity_id, actor, action, field, old_value, new_value, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
+                    workspace_id,
                     "universal_model",
                     model_id,
                     actor,
@@ -777,30 +778,55 @@ class OptiForgeRepository:
         field: str = "",
         old_value: str = "",
         new_value: str = "",
+        workspace_id: str = "default",
     ) -> None:
         """Append immutable cell/governance audit entry."""
         now = datetime.now(UTC).isoformat()
         with self._conn() as conn:
             conn.execute(
                 """
-                INSERT INTO audit_trail (entity_type, entity_id, actor, action, field, old_value, new_value, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO audit_trail (workspace_id, entity_type, entity_id, actor, action, field, old_value, new_value, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (entity_type, entity_id, actor, action, field, old_value, new_value, now),
+                (
+                    workspace_id,
+                    entity_type,
+                    entity_id,
+                    actor,
+                    action,
+                    field,
+                    old_value,
+                    new_value,
+                    now,
+                ),
             )
 
-    def list_audit_trail(self, limit: int = 50) -> list[AuditTrailEntry]:
+    def list_audit_trail(
+        self, limit: int = 50, workspace_id: str | None = None
+    ) -> list[AuditTrailEntry]:
         """Fetch latest cell & workflow governance audit trail entries."""
         with self._conn() as conn:
-            rows = conn.execute(
-                """
-                SELECT id, entity_type, entity_id, actor, action, field, old_value, new_value, created_at
-                FROM audit_trail
-                ORDER BY id DESC
-                LIMIT ?
-                """,
-                (limit,),
-            ).fetchall()
+            if workspace_id is not None:
+                rows = conn.execute(
+                    """
+                    SELECT id, entity_type, entity_id, actor, action, field, old_value, new_value, created_at
+                    FROM audit_trail
+                    WHERE workspace_id = ?
+                    ORDER BY id DESC
+                    LIMIT ?
+                    """,
+                    (workspace_id, limit),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    """
+                    SELECT id, entity_type, entity_id, actor, action, field, old_value, new_value, created_at
+                    FROM audit_trail
+                    ORDER BY id DESC
+                    LIMIT ?
+                    """,
+                    (limit,),
+                ).fetchall()
         return [AuditTrailEntry(**dict(r)) for r in rows]
 
     # ---------- Multi-Tenant Workspaces & N-D Hypercubes ----------
@@ -875,10 +901,11 @@ class OptiForgeRepository:
             )
             conn.execute(
                 """
-                INSERT INTO audit_trail (entity_type, entity_id, actor, action, field, old_value, new_value, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO audit_trail (workspace_id, entity_type, entity_id, actor, action, field, old_value, new_value, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
+                    saved.workspace_id,
                     "hypercube",
                     cid,
                     actor,
@@ -945,5 +972,5 @@ class OptiForgeRepository:
             "CREATE TABLE IF NOT EXISTS datasets (id VARCHAR(64) PRIMARY KEY, workspace_id VARCHAR(64) NOT NULL DEFAULT 'default', name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', payload_json JSONB NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW());\n"
             "CREATE TABLE IF NOT EXISTS universal_models (id VARCHAR(64) PRIMARY KEY, workspace_id VARCHAR(64) NOT NULL DEFAULT 'default', domain_category VARCHAR(32) NOT NULL, version_tag VARCHAR(64) NOT NULL, name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', payload_json JSONB NOT NULL, last_result_json JSONB, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW());\n"
             "CREATE TABLE IF NOT EXISTS hypercubes (id VARCHAR(64) PRIMARY KEY, workspace_id VARCHAR(64) NOT NULL DEFAULT 'default', name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', payload_json JSONB NOT NULL, last_result_json JSONB, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW());\n"
-            "CREATE TABLE IF NOT EXISTS audit_trail (id BIGSERIAL PRIMARY KEY, entity_type VARCHAR(32) NOT NULL, entity_id VARCHAR(64) NOT NULL, actor VARCHAR(128) NOT NULL, action VARCHAR(32) NOT NULL, field TEXT NOT NULL DEFAULT '', old_value TEXT NOT NULL DEFAULT '', new_value TEXT NOT NULL DEFAULT '', created_at TIMESTAMPTZ NOT NULL DEFAULT NOW());"
+            "CREATE TABLE IF NOT EXISTS audit_trail (id BIGSERIAL PRIMARY KEY, workspace_id VARCHAR(64) NOT NULL DEFAULT 'default', entity_type VARCHAR(32) NOT NULL, entity_id VARCHAR(64) NOT NULL, actor VARCHAR(128) NOT NULL, action VARCHAR(32) NOT NULL, field TEXT NOT NULL DEFAULT '', old_value TEXT NOT NULL DEFAULT '', new_value TEXT NOT NULL DEFAULT '', created_at TIMESTAMPTZ NOT NULL DEFAULT NOW());"
         )

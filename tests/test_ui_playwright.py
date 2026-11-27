@@ -106,6 +106,8 @@ def test_real_browser_e2e_cockpit_universal_bom_blackouts_gantt(tmp_path: Path) 
             page.click("#btn-breakback-run")
             page.wait_for_selector("#breakback-tbody tr", timeout=8000)
             assert page.locator("#breakback-tbody tr").count() >= 4
+            page.wait_for_selector("#btn-breakback-apply:not(.hidden)", timeout=5000)
+            page.click("#btn-breakback-apply")
 
             page.click("#btn-univ-copilot")
             page.wait_for_selector("#univ-copilot-memo:not(.hidden)", timeout=8000)
@@ -160,11 +162,16 @@ def test_real_browser_e2e_cockpit_universal_bom_blackouts_gantt(tmp_path: Path) 
             assert page.locator("#ibp-arch-canvas .arch-node").count() >= 6
             assert page.locator("#ibp-arch-svg path.arch-edge").count() >= 4
 
-            page.click("#btn-hc-solve")
+            page.click("#btn-hc-save")
             page.wait_for_selector("#hc-results-box:not(.hidden)", timeout=8000)
             assert "OPTIMAL" in page.inner_text("#hc-res-status")
             assert page.locator("#hc-rollup-tbody tr").count() >= 3
             assert page.locator("#hc-cells-tbody tr").count() == 24
+            assert page.locator("#hc-overrides-tbody tr").count() >= 1
+            page.wait_for_function(
+                "document.querySelectorAll('#hc-saved-select option').length >= 2",
+                timeout=5000,
+            )
 
             page.click("#btn-saas-arch")
             page.wait_for_selector("#saas-modal:not(.hidden)", timeout=5000)
