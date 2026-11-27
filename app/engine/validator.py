@@ -174,6 +174,28 @@ def validate_schedule(
             prev_end = op.end_min
             prev_fam = job_fam
 
+    # 2b. Precedence DAG check (predecessor must finish before successor starts)
+    op_by_job = {op.job_id: op for op in operations}
+    for job_id, job in job_map.items():
+        cur_op = op_by_job.get(job_id)
+        if cur_op is None:
+            continue
+        for pid in job.predecessor_ids:
+            pred_op = op_by_job.get(pid)
+            if pred_op is not None and cur_op.start_min + 1e-4 < pred_op.end_min:
+                issues.append(
+                    ValidationIssue(
+                        severity="error",
+                        constraint="precedence",
+                        message=(
+                            f"Заказ '{job_id}' стартует в {cur_op.start_min:.1f}м раньше "
+                            f"окончания предшественника '{pid}' ({pred_op.end_min:.1f}м)"
+                        ),
+                        job_id=job_id,
+                        machine_id=cur_op.machine_id,
+                    )
+                )
+
     # 3. Material stock balance check across time
     if material_map:
         events: list[tuple[float, str, float, str | None]] = []

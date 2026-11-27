@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import deque
 from dataclasses import dataclass
 
 from app.domain.models import (
@@ -223,13 +224,193 @@ def _compute_material_shortage(
     return shortage
 
 
+def _evaluate_with_precedence(
+    problem: CompiledProblem,
+    sequences: list[list[int]] | tuple[tuple[int, ...], ...],
+) -> tuple[MachineEval, ...]:
+    """Evaluate exact cross-machine timings when technological precedence DAG exists."""
+    n_jobs = problem.num_jobs
+    n_mach = problem.num_machines
+    w = problem.weights
+
+    job_machine = [-1] * n_jobs
+    job_pos = [-1] * n_jobs
+    seq_prev = [-1] * n_jobs
+    seq_next = [-1] * n_jobs
+    in_deg = [0] * n_jobs
+
+    for m_idx in range(n_mach):
+        seq = sequences[m_idx]
+        for pos, j_idx in enumerate(seq):
+            if problem.job_proc_time[j_idx][m_idx] < 0.0:
+                return tuple(
+                    MachineEval(
+                        end_min=1e9,
+                        busy_min=0.0,
+                        setup_min=0.0,
+                        proc_min=0.0,
+                        tardiness_min=1e9,
+                        tardiness_cost=1e12,
+                        setup_cost=0.0,
+                        run_cost=0.0,
+                        overtime_cost=0.0,
+                        late_jobs=n_jobs,
+                        total_machine_cost=1e12,
+                        job_timings=(),
+                    )
+                    for _ in range(n_mach)
+                )
+            job_machine[j_idx] = m_idx
+            job_pos[j_idx] = pos
+            if pos > 0:
+                p_job = seq[pos - 1]
+                seq_prev[j_idx] = p_job
+                seq_next[p_job] = j_idx
+                in_deg[j_idx] += 1
+
+    for j_idx in range(n_jobs):
+        in_deg[j_idx] += len(problem.job_predecessors[j_idx])
+
+    q = deque(j for j in range(n_jobs) if in_deg[j] == 0)
+    job_start = [0.0] * n_jobs
+    job_end = [0.0] * n_jobs
+    job_setup_m = [0.0] * n_jobs
+    job_setup_c = [0.0] * n_jobs
+    job_tard_c = [0.0] * n_jobs
+    job_run_c = [0.0] * n_jobs
+    processed = 0
+
+    while q:
+        j_idx = q.popleft()
+        processed += 1
+        m_idx = job_machine[j_idx]
+        if m_idx < 0:
+            continue
+        sp = seq_prev[j_idx]
+        cur_t = problem.mach_avail_from[m_idx] if sp < 0 else job_end[sp]
+        prev_fam = problem.mach_init_family_idx[m_idx] if sp < 0 else problem.job_family_idx[sp]
+
+        fam = problem.job_family_idx[j_idx]
+        proc_dur = problem.job_proc_time[j_idx][m_idx]
+        s_min = problem.setup_min[prev_fam][fam]
+        s_cost = problem.setup_cost[prev_fam][fam] * w.setup_multiplier
+
+        ready_t = problem.job_release[j_idx]
+        for p_idx in problem.job_predecessors[j_idx]:
+            if job_end[p_idx] > ready_t:
+                ready_t = job_end[p_idx]
+
+        _, proc_start = _resolve_maintenance_window(
+            cur_t,
+            s_min,
+            proc_dur,
+            ready_t,
+            problem.mach_maint_start[m_idx],
+            problem.mach_maint_end[m_idx],
+        )
+        end_t = proc_start + proc_dur
+        tard_min = max(0.0, end_t - problem.job_due[j_idx])
+        t_cost = (tard_min / 60.0) * problem.job_weight[j_idx] * w.tardiness_multiplier
+        r_cost = (proc_dur / 60.0) * problem.mach_hourly_cost[m_idx] * w.run_cost_multiplier
+
+        job_start[j_idx] = proc_start
+        job_end[j_idx] = end_t
+        job_setup_m[j_idx] = s_min
+        job_setup_c[j_idx] = s_cost
+        job_tard_c[j_idx] = t_cost
+        job_run_c[j_idx] = r_cost
+
+        nxt = seq_next[j_idx]
+        if nxt >= 0:
+            in_deg[nxt] -= 1
+            if in_deg[nxt] == 0:
+                q.append(nxt)
+        for succ in problem.job_successors[j_idx]:
+            in_deg[succ] -= 1
+            if in_deg[succ] == 0:
+                q.append(succ)
+
+    if processed != n_jobs:
+        # Cycle between machine order and precedence DAG
+        return tuple(
+            MachineEval(
+                end_min=1e9,
+                busy_min=0.0,
+                setup_min=0.0,
+                proc_min=0.0,
+                tardiness_min=1e9,
+                tardiness_cost=1e12,
+                setup_cost=0.0,
+                run_cost=0.0,
+                overtime_cost=0.0,
+                late_jobs=n_jobs,
+                total_machine_cost=1e12,
+                job_timings=(),
+            )
+            for _ in range(n_mach)
+        )
+
+    m_evals: list[MachineEval] = []
+    for m_idx in range(n_mach):
+        seq = sequences[m_idx]
+        t_setup_m = 0.0
+        t_proc_m = 0.0
+        t_tard_m = 0.0
+        t_tard_c = 0.0
+        t_setup_c = 0.0
+        t_run_c = 0.0
+        late = 0
+        timings: list[tuple[int, float, float, float]] = []
+        end_m = problem.mach_avail_from[m_idx]
+
+        for j_idx in seq:
+            proc_dur = problem.job_proc_time[j_idx][m_idx]
+            s_t = job_start[j_idx]
+            e_t = job_end[j_idx]
+            end_m = e_t
+            tard_m = max(0.0, e_t - problem.job_due[j_idx])
+            if tard_m > 0.0:
+                late += 1
+            t_setup_m += job_setup_m[j_idx]
+            t_proc_m += proc_dur
+            t_tard_m += tard_m
+            t_tard_c += job_tard_c[j_idx]
+            t_setup_c += job_setup_c[j_idx]
+            t_run_c += job_run_c[j_idx]
+            timings.append(
+                (j_idx, s_t, e_t, job_tard_c[j_idx] + job_setup_c[j_idx] + job_run_c[j_idx])
+            )
+
+        ot_min = max(0.0, end_m - problem.mach_overtime_thresh[m_idx]) if seq else 0.0
+        ot_cost = (ot_min / 60.0) * problem.mach_overtime_cost_hr[m_idx] * w.overtime_multiplier
+        m_evals.append(
+            MachineEval(
+                end_min=end_m,
+                busy_min=t_setup_m + t_proc_m,
+                setup_min=t_setup_m,
+                proc_min=t_proc_m,
+                tardiness_min=t_tard_m,
+                tardiness_cost=t_tard_c,
+                setup_cost=t_setup_c,
+                run_cost=t_run_c,
+                overtime_cost=ot_cost,
+                late_jobs=late,
+                total_machine_cost=t_tard_c + t_setup_c + t_run_c + ot_cost,
+                job_timings=tuple(timings),
+            )
+        )
+    return tuple(m_evals)
+
+
 def evaluate_solution(
     problem: CompiledProblem,
     sequences: list[list[int]] | tuple[tuple[int, ...], ...],
     cached_machine_evals: list[MachineEval] | None = None,
 ) -> SolutionEval:
     """Aggregate machine evaluations, makespan, and material balance into SolutionEval."""
-    if cached_machine_evals is not None:
+    if problem.has_precedence:
+        m_evals = _evaluate_with_precedence(problem, sequences)
+    elif cached_machine_evals is not None:
         m_evals = tuple(cached_machine_evals)
     else:
         m_evals = tuple(
@@ -316,10 +497,15 @@ def build_detailed_schedule(
             s_min = problem.setup_min[prev_fam][fam_idx]
             s_cost = round(problem.setup_cost[prev_fam][fam_idx] * w.setup_multiplier, 2)
 
-            setup_start, proc_start = _resolve_maintenance_window(
-                cur_t, s_min, proc_dur, job.release_min, maint_s, maint_e
-            )
-            end_t = proc_start + proc_dur
+            if me.job_timings and pos < len(me.job_timings) and me.job_timings[pos][0] == j_idx:
+                proc_start = me.job_timings[pos][1]
+                end_t = me.job_timings[pos][2]
+                setup_start = proc_start - s_min
+            else:
+                setup_start, proc_start = _resolve_maintenance_window(
+                    cur_t, s_min, proc_dur, job.release_min, maint_s, maint_e
+                )
+                end_t = proc_start + proc_dur
             tard_min = max(0.0, end_t - job.due_min)
             tard_cost = round((tard_min / 60.0) * job.priority_weight * w.tardiness_multiplier, 2)
             r_cost = round((proc_dur / 60.0) * hourly_cost * w.run_cost_multiplier, 2)
@@ -351,6 +537,7 @@ def build_detailed_schedule(
                     run_cost=r_cost,
                     overtime_cost=op_ot_cost,
                     priority_weight=job.priority_weight,
+                    predecessor_ids=list(job.predecessor_ids),
                     material_id=job.material_id,
                     material_qty=job.material_qty,
                     neural_risk=round(risks.get(job.id, 0.0), 4),

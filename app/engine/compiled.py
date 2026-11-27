@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import deque
 from dataclasses import dataclass
 
 from app.domain.errors import DatasetValidationError, InfeasibleProblemError
@@ -50,6 +51,10 @@ class CompiledProblem:
     job_proc_time: tuple[tuple[float, ...], ...]  # [j][m], -1.0 if disallowed
     job_material_idx: tuple[int, ...]  # -1 if none
     job_material_qty: tuple[float, ...]
+    job_predecessors: tuple[tuple[int, ...], ...]
+    job_successors: tuple[tuple[int, ...], ...]
+    has_precedence: bool
+    topo_order: tuple[int, ...]
 
     # Dense sequence-dependent setup matrices [from_fam][to_fam]
     setup_min: tuple[tuple[float, ...], ...]
@@ -72,11 +77,11 @@ def compile_problem(dataset: ProblemDataset) -> CompiledProblem:
             raise DatasetValidationError(f"Duplicate machine id: '{m.id}'")
         machine_id_to_idx[m.id] = idx
 
-    job_id_seen: set[str] = set()
-    for j in dataset.jobs:
-        if j.id in job_id_seen:
+    job_id_to_idx: dict[str, int] = {}
+    for idx, j in enumerate(dataset.jobs):
+        if j.id in job_id_to_idx:
             raise DatasetValidationError(f"Duplicate job id: '{j.id}'")
-        job_id_seen.add(j.id)
+        job_id_to_idx[j.id] = idx
 
     material_id_to_idx: dict[str, int] = {}
     for idx, mat in enumerate(dataset.materials):
@@ -171,6 +176,42 @@ def compile_problem(dataset: ProblemDataset) -> CompiledProblem:
 
     family_names = tuple(name for name, _ in sorted(family_to_idx.items(), key=lambda kv: kv[1]))
 
+    # Compile and validate precedence DAG (technological operations order)
+    preds_mut: list[list[int]] = [[] for _ in range(num_jobs)]
+    succs_mut: list[list[int]] = [[] for _ in range(num_jobs)]
+    in_deg = [0] * num_jobs
+    has_precedence = False
+
+    for j_idx, j in enumerate(dataset.jobs):
+        seen_p: set[int] = set()
+        for pid in j.predecessor_ids:
+            if pid not in job_id_to_idx:
+                raise DatasetValidationError(f"Job '{j.id}' references unknown predecessor '{pid}'")
+            p_idx = job_id_to_idx[pid]
+            if p_idx == j_idx:
+                raise DatasetValidationError(f"Job '{j.id}' cannot depend on itself")
+            if p_idx not in seen_p:
+                seen_p.add(p_idx)
+                preds_mut[j_idx].append(p_idx)
+                succs_mut[p_idx].append(j_idx)
+                in_deg[j_idx] += 1
+                has_precedence = True
+
+    q = deque(i for i in range(num_jobs) if in_deg[i] == 0)
+    topo_mut: list[int] = []
+    deg_tmp = list(in_deg)
+    while q:
+        u = q.popleft()
+        topo_mut.append(u)
+        for v in succs_mut[u]:
+            deg_tmp[v] -= 1
+            if deg_tmp[v] == 0:
+                q.append(v)
+    if len(topo_mut) != num_jobs:
+        raise DatasetValidationError(
+            "Circular technological dependency detected in predecessor_ids"
+        )
+
     return CompiledProblem(
         num_machines=num_machines,
         num_jobs=num_jobs,
@@ -207,6 +248,10 @@ def compile_problem(dataset: ProblemDataset) -> CompiledProblem:
         job_proc_time=tuple(job_proc_time),
         job_material_idx=tuple(job_material_idx),
         job_material_qty=tuple(job_material_qty),
+        job_predecessors=tuple(tuple(p) for p in preds_mut),
+        job_successors=tuple(tuple(s) for s in succs_mut),
+        has_precedence=has_precedence,
+        topo_order=tuple(topo_mut),
         setup_min=tuple(tuple(row) for row in setup_min_mut),
         setup_cost=tuple(tuple(row) for row in setup_cost_mut),
         mat_initial_stock=tuple(mat.initial_stock for mat in dataset.materials),

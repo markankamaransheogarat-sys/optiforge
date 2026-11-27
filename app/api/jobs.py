@@ -57,7 +57,13 @@ def execute_optimization_sync(
     baselines: list[BaselineComparison] = []
     edd_cost = 0.0
     baseline_methods = (
-        [SolverMethod.EDD, SolverMethod.SPT, SolverMethod.WSPT, SolverMethod.MIN_SETUP]
+        [
+            SolverMethod.EDD,
+            SolverMethod.SPT,
+            SolverMethod.WSPT,
+            SolverMethod.ATCS,
+            SolverMethod.MIN_SETUP,
+        ]
         if request.compare_baselines
         else [SolverMethod.EDD]
     )
@@ -109,6 +115,7 @@ def execute_optimization_sync(
         run_id=run_id or f"run-{uuid.uuid4().hex[:10]}",
         dataset_id=dataset.id or request.dataset_id,
         dataset_name=dataset.name,
+        schedule_start_iso=dataset.schedule_start_iso,
         method=request.method,
         status="completed",
         runtime_sec=total_runtime,

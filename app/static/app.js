@@ -1,4 +1,4 @@
-/* OptiForge — Облачный интерфейс планирования и нейро-эвристик */
+/* OptiForge APS — Реальные вводные, маппинг таблиц, календарный Гант и нейро-эвристики */
 
 const PALETTE = [
   "#38bdf8",
@@ -19,7 +19,7 @@ const FEATURE_RU = {
   wspt_urgency: "Срочность WSPT (вес/время)",
   machine_flexibility: "Доступность линий",
   avg_eligible_speed: "Скорость доступных линий",
-  avg_incoming_setup: "Средняя длительность мойки",
+  avg_incoming_setup: "Средняя длительность переналадки",
   family_cluster_share: "Размер кластера семейства",
   due_window_contention: "Конкуренция к дедлайну",
   material_tightness: "Напряжённость по сырью",
@@ -29,23 +29,41 @@ const FEATURE_RU = {
 };
 
 const OPERATOR_RU = {
-  worst_cost: "Снять самые дорогие заказы",
+  worst_cost: "Снять самые затратные заказы",
   shaw_related: "Снять похожие (Shaw-кластер)",
   bottleneck_block: "Разгрузить узкую линию",
-  random_destroy: "Случайная перетряска",
-  best_insertion: "Лучшая вставка по цене",
+  random_destroy: "Случайная диверсификация",
+  best_insertion: "Лучшая вставка по целевой",
   regret_2: "Regret-2 (защита от потерь)",
-  family_cluster: "Склейка по семействам (без моек)",
+  family_cluster: "Группировка по семействам",
   neural_guided: "Нейро-направленная вставка",
 };
 
+const JOB_TARGET_FIELDS = [
+  ["__ignore__", "— пропустить колонку —"],
+  ["id", "Код заказа (id)"],
+  ["sku", "Продукт / Артикул (sku)"],
+  ["family", "Семейство / Группа (family)"],
+  ["quantity", "Количество / Объём"],
+  ["base_duration_min", "Длительность в мин (обяз.)"],
+  ["release_min", "Доступен с (мин или дата)"],
+  ["due_min", "Срок / Дедлайн (мин или дата, обяз.)"],
+  ["priority_weight", "Штраф за час опоздания / Приоритет"],
+  ["allowed_machines", "Допустимые линии (через запятую)"],
+  ["predecessor_ids", "Предшественники / Передел (ID через ,)"],
+  ["material_id", "Код сырья (BOM)"],
+  ["material_qty", "Расход сырья"],
+];
+
 const state = {
   datasets: [],
+  templates: [],
   activeDataset: null,
   activeResult: null,
   liveConvergence: [],
   activeSubtab: "jobs",
   eventSource: null,
+  pendingImport: null, // { file, inspection, mapping }
 };
 
 const $ = (id) => document.getElementById(id);
@@ -56,18 +74,47 @@ function toast(msg, kind = "ok") {
   el.className = `toast ${kind}`;
   el.textContent = msg;
   wrap.appendChild(el);
-  setTimeout(() => el.remove(), 4500);
+  setTimeout(() => el.remove(), 4800);
 }
 
-function fmtMoney(v) {
+function fmtCost(v) {
   if (v === null || v === undefined || Number.isNaN(v)) return "—";
-  return `${Math.round(Number(v)).toLocaleString("ru-RU")} ₽`;
+  return Number(v).toLocaleString("ru-RU", { maximumFractionDigits: 1 });
 }
 
-function fmtMin(m) {
+function fmtTimeOffset(offsetMin, anchorIso) {
+  if (offsetMin === null || offsetMin === undefined) return "—";
+  if (!anchorIso) {
+    return `${Math.round(offsetMin)}м`;
+  }
+  const dt = new Date(new Date(anchorIso).getTime() + offsetMin * 60000);
+  if (Number.isNaN(dt.getTime())) return `${Math.round(offsetMin)}м`;
+  const dd = String(dt.getDate()).padStart(2, "0");
+  const mm = String(dt.getMonth() + 1).padStart(2, "0");
+  const hh = String(dt.getHours()).padStart(2, "0");
+  const mi = String(dt.getMinutes()).padStart(2, "0");
+  return `${dd}.${mm} ${hh}:${mi}`;
+}
+
+function fmtDuration(m) {
   if (m === null || m === undefined) return "—";
   const hrs = (m / 60).toFixed(1);
   return `${Math.round(m)} мин (${hrs} ч)`;
+}
+
+function switchTab(tabName) {
+  document
+    .querySelectorAll(".tab-btn")
+    .forEach((b) => b.classList.remove("active"));
+  document
+    .querySelectorAll(".tab-panel")
+    .forEach((p) => p.classList.remove("active"));
+  const btn = document.querySelector(`.tab-btn[data-tab="${tabName}"]`);
+  const panel = $(`tab-${tabName}`);
+  if (btn && panel) {
+    btn.classList.add("active");
+    panel.classList.add("active");
+  }
 }
 
 function familyColorMap(operations) {
@@ -87,47 +134,85 @@ async function apiFetch(url, options = {}) {
       const data = await res.json();
       errText = data.message || data.detail || errText;
     } catch {
-      /* ignore parse failure */
+      /* ignore */
     }
     throw new Error(errText);
   }
   return res.json();
 }
 
+async function loadTemplates() {
+  state.templates = await apiFetch("/api/templates");
+  const sel = $("template-select");
+  sel.innerHTML = "";
+  for (const t of state.templates) {
+    const opt = document.createElement("option");
+    opt.value = t.id;
+    opt.textContent = `${t.name}`;
+    sel.appendChild(opt);
+  }
+}
+
 async function loadDatasets(selectId = null) {
   state.datasets = await apiFetch("/api/datasets");
   const sel = $("dataset-select");
   sel.innerHTML = "";
+
+  if (!state.datasets.length) {
+    const opt = document.createElement("option");
+    opt.value = "";
+    opt.textContent = "— Нет загруженных вводных —";
+    sel.appendChild(opt);
+    state.activeDataset = null;
+    $("btn-run").disabled = true;
+    $("btn-delete-dataset").disabled = true;
+    $("project-editor-area").classList.add("hidden");
+    $("no-project-placeholder").classList.remove("hidden");
+    return false;
+  }
+
   for (const ds of state.datasets) {
     const opt = document.createElement("option");
     opt.value = ds.id;
     opt.textContent = `${ds.name} (${ds.job_count} зак. • ${ds.machine_count} лин.)`;
     sel.appendChild(opt);
   }
-  const targetId = selectId || (state.datasets[0] && state.datasets[0].id);
-  if (targetId) {
-    sel.value = targetId;
-    await selectDataset(targetId);
-  }
+  const targetId =
+    selectId && state.datasets.some((d) => d.id === selectId)
+      ? selectId
+      : state.datasets[0].id;
+  sel.value = targetId;
+  await selectDataset(targetId);
+  return true;
 }
 
 async function selectDataset(datasetId) {
+  if (!datasetId) return;
   state.activeDataset = await apiFetch(
     `/api/datasets/${encodeURIComponent(datasetId)}`,
   );
-  syncWeightsInputs();
+  $("btn-run").disabled = false;
+  $("btn-delete-dataset").disabled = false;
+  $("project-editor-area").classList.remove("hidden");
+  $("no-project-placeholder").classList.add("hidden");
+  syncProjectInputs();
   renderEditorTable();
 }
 
-function syncWeightsInputs() {
-  const w = state.activeDataset?.weights;
-  if (!w) return;
-  $("w-makespan").value = w.makespan_per_hour;
-  $("w-tardiness").value = w.tardiness_multiplier;
-  $("w-setup").value = w.setup_multiplier;
-  $("w-run").value = w.run_cost_multiplier;
-  $("w-overtime").value = w.overtime_multiplier;
-  $("w-stockout").value = w.stockout_penalty_per_unit;
+function syncProjectInputs() {
+  const ds = state.activeDataset;
+  if (!ds) return;
+  $("ds-name-input").value = ds.name || "";
+  $("ds-start-iso").value = ds.schedule_start_iso || "";
+  const w = ds.weights;
+  if (w) {
+    $("w-makespan").value = w.makespan_per_hour;
+    $("w-tardiness").value = w.tardiness_multiplier;
+    $("w-setup").value = w.setup_multiplier;
+    $("w-run").value = w.run_cost_multiplier;
+    $("w-overtime").value = w.overtime_multiplier;
+    $("w-stockout").value = w.stockout_penalty_per_unit;
+  }
 }
 
 async function loadNeuralStatus() {
@@ -168,7 +253,7 @@ function renderFeatureImportance(impMap) {
 
 function renderKPIs(res) {
   const k = res.kpis;
-  $("kpi-total-cost").textContent = fmtMoney(k.total_cost);
+  $("kpi-total-cost").textContent = fmtCost(k.total_cost);
   const imp = res.improvement_vs_edd_pct;
   const impEl = $("kpi-improvement");
   impEl.textContent =
@@ -181,10 +266,10 @@ function renderKPIs(res) {
   $("kpi-late-jobs").textContent =
     `Опоздавших: ${k.late_jobs_count} из ${res.operations.length}`;
 
-  $("kpi-setup").textContent = fmtMin(k.total_setup_min);
-  $("kpi-setup-cost").textContent = `Затраты: ${fmtMoney(k.setup_cost)}`;
+  $("kpi-setup").textContent = fmtDuration(k.total_setup_min);
+  $("kpi-setup-cost").textContent = `Штраф/стоимость: ${fmtCost(k.setup_cost)}`;
 
-  $("kpi-makespan").textContent = fmtMin(k.makespan_min);
+  $("kpi-makespan").textContent = fmtDuration(k.makespan_min);
   $("kpi-util").textContent =
     `Загрузка линий: ${k.utilization_pct.toFixed(1)}%`;
 
@@ -207,10 +292,11 @@ function renderGantt(res) {
     return;
   }
 
+  const anchor = res.schedule_start_iso || null;
   const fMap = familyColorMap(ops);
   const famSel = $("gantt-family-filter");
   const prevFam = famSel.value || "ALL";
-  famSel.innerHTML = `<option value="ALL">Все семейства продукции</option>`;
+  famSel.innerHTML = `<option value="ALL">Все семейства</option>`;
   for (const fam of Object.keys(fMap)) {
     const opt = document.createElement("option");
     opt.value = fam;
@@ -247,7 +333,7 @@ function renderGantt(res) {
     const tick = document.createElement("div");
     tick.className = "gantt-tick";
     tick.style.left = `${(i / stepCount) * 100}%`;
-    tick.textContent = `${Math.round(t)}м`;
+    tick.textContent = fmtTimeOffset(t, anchor);
     axis.appendChild(tick);
   }
   grid.appendChild(axis);
@@ -282,7 +368,7 @@ function renderGantt(res) {
       mEl.className = "gantt-maint";
       mEl.style.left = `${(mSpec.maintenance_start_min / horizon) * 100}%`;
       mEl.style.width = `${((mSpec.maintenance_end_min - mSpec.maintenance_start_min) / horizon) * 100}%`;
-      mEl.title = `Плановое ТО: ${mSpec.maintenance_start_min}–${mSpec.maintenance_end_min} мин`;
+      mEl.title = `Плановое ТО: ${fmtTimeOffset(mSpec.maintenance_start_min, anchor)} — ${fmtTimeOffset(mSpec.maintenance_end_min, anchor)}`;
       track.appendChild(mEl);
     }
 
@@ -303,7 +389,9 @@ function renderGantt(res) {
       jEl.style.width = `${Math.max((op.duration_min / horizon) * 100, 0.7)}%`;
       jEl.style.background = fMap[op.family] || "#38bdf8";
       jEl.textContent = op.job_id;
-      jEl.addEventListener("mouseenter", (e) => showGanttTooltip(e, op));
+      jEl.addEventListener("mouseenter", (e) =>
+        showGanttTooltip(e, op, anchor),
+      );
       jEl.addEventListener("mousemove", moveGanttTooltip);
       jEl.addEventListener("mouseleave", hideGanttTooltip);
       track.appendChild(jEl);
@@ -317,16 +405,19 @@ function renderGantt(res) {
   viewport.appendChild(grid);
 }
 
-function showGanttTooltip(e, op) {
+function showGanttTooltip(e, op, anchor) {
   const tip = $("gantt-tooltip");
+  const preds = op.predecessor_ids?.length
+    ? `<br/>После: ${op.predecessor_ids.join(", ")}`
+    : "";
   tip.innerHTML = `
     <div class="mono" style="font-weight:700;margin-bottom:4px;">${op.job_id} • ${op.sku}</div>
-    <div class="muted">Семейство: <strong style="color:#f1f5f9">${op.family}</strong> (после ${op.prev_family})</div>
+    <div class="muted">Семейство: <strong style="color:#f1f5f9">${op.family}</strong> (после ${op.prev_family})${preds}</div>
     <div class="mono" style="margin-top:6px;">
-      Переналадка: ${op.setup_min} мин (${fmtMoney(op.setup_cost)})<br/>
-      Работа: ${op.start_min} → ${op.end_min} мин (${op.duration_min}м)<br/>
-      Дедлайн: ${op.due_min} мин • Опозд.: <span style="color:${op.tardiness_min > 0 ? "#f43f5e" : "#10b981"}">${op.tardiness_min} мин</span><br/>
-      Риск нейросети: ${(op.neural_risk * 100).toFixed(1)}%
+      Переналадка: ${op.setup_min} мин (${fmtCost(op.setup_cost)})<br/>
+      Работа: ${fmtTimeOffset(op.start_min, anchor)} → ${fmtTimeOffset(op.end_min, anchor)} (${op.duration_min}м)<br/>
+      Срок: ${fmtTimeOffset(op.due_min, anchor)} • Опозд.: <span style="color:${op.tardiness_min > 0 ? "#f43f5e" : "#10b981"}">${op.tardiness_min}м</span><br/>
+      Риск ИИ: ${(op.neural_risk * 100).toFixed(1)}%
     </div>
   `;
   tip.classList.remove("hidden");
@@ -336,7 +427,7 @@ function showGanttTooltip(e, op) {
 function moveGanttTooltip(e) {
   const tip = $("gantt-tooltip");
   tip.style.left = `${Math.min(e.clientX + 14, window.innerWidth - 295)}px`;
-  tip.style.top = `${Math.min(e.clientY + 14, window.innerHeight - 170)}px`;
+  tip.style.top = `${Math.min(e.clientY + 14, window.innerHeight - 180)}px`;
 }
 
 function hideGanttTooltip() {
@@ -360,9 +451,9 @@ function renderMachineCards(res) {
       <div class="bar-track"><div class="bar-fill" style="width:${ms.utilization_pct}%"></div></div>
       <div class="muted mono" style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px;">
         <span>Заказов: ${ms.job_count}</span>
-        <span>Мойки: ${ms.setup_min}м (${fmtMoney(ms.setup_cost)})</span>
-        <span>Работа: ${fmtMoney(ms.run_cost)}</span>
-        <span>Опозд.: ${fmtMoney(ms.tardiness_cost)}</span>
+        <span>Мойки: ${ms.setup_min}м</span>
+        <span>Работа: ${fmtCost(ms.run_cost)}</span>
+        <span>Опозд.: ${fmtCost(ms.tardiness_cost)}</span>
       </div>
     `;
     wrap.appendChild(card);
@@ -373,6 +464,7 @@ function renderOperationsTable(res) {
   const query = ($("ops-search").value || "").trim().toLowerCase();
   const tbody = $("ops-tbody");
   tbody.innerHTML = "";
+  const anchor = res.schedule_start_iso || null;
   const filtered = res.operations.filter(
     (o) =>
       !query ||
@@ -389,8 +481,8 @@ function renderOperationsTable(res) {
       <td>${op.sku}</td>
       <td class="mono">${op.family}</td>
       <td class="mono">${op.setup_min > 0 ? `${op.setup_min}м` : "0"}</td>
-      <td class="mono">${op.start_min}–${op.end_min}м</td>
-      <td class="mono">${op.due_min}м</td>
+      <td class="mono">${fmtTimeOffset(op.start_min, anchor)} → ${fmtTimeOffset(op.end_min, anchor)}</td>
+      <td class="mono">${fmtTimeOffset(op.due_min, anchor)}</td>
       <td class="mono" style="color:${op.tardiness_min > 0 ? "var(--rose)" : "var(--emerald)"}">${op.tardiness_min}м</td>
       <td class="mono">${(op.neural_risk * 100).toFixed(0)}%</td>
     `;
@@ -491,13 +583,13 @@ function renderConvergenceAndOperators(res) {
         points: pts.map((p) => ({ x: p.elapsed_sec, y: p.best_cost })),
       },
     ],
-    "₽",
+    "Целевая",
   );
 
   const opWrap = $("operator-bars");
   opWrap.innerHTML = "";
   if (!res.operator_stats.length) {
-    opWrap.innerHTML = `<div class="muted">Базовые правила диспетчеризации работают в 1 проход без адаптивных операторов.</div>`;
+    opWrap.innerHTML = `<div class="muted">Базовые эвристики (EDD/ATCS/WSPT) работают в 1 проход без адаптивных операторов ALNS.</div>`;
   } else {
     const maxW = Math.max(...res.operator_stats.map((o) => o.weight), 1);
     for (const op of res.operator_stats) {
@@ -544,10 +636,10 @@ function renderBenchmarkRows(rows) {
     if (isWinner) tr.className = "winner";
     tr.innerHTML = `
       <td class="mono"><strong>${String(r.method).toUpperCase()}</strong> ${isWinner ? '<span class="pill pill-emerald">ЛУЧШИЙ</span>' : ""}</td>
-      <td class="mono"><strong>${fmtMoney(r.total_cost)}</strong></td>
-      <td class="mono">${fmtMoney(r.tardiness_cost)}</td>
-      <td class="mono">${fmtMoney(r.setup_cost)}</td>
-      <td class="mono">${fmtMin(r.makespan_min)}</td>
+      <td class="mono"><strong>${fmtCost(r.total_cost)}</strong></td>
+      <td class="mono">${fmtCost(r.tardiness_cost)}</td>
+      <td class="mono">${fmtCost(r.setup_cost)}</td>
+      <td class="mono">${fmtDuration(r.makespan_min)}</td>
       <td class="mono">${r.late_jobs_count}</td>
       <td class="mono">${r.on_time_pct.toFixed(1)}%</td>
       <td class="mono">${r.runtime_sec.toFixed(3)}с</td>
@@ -600,8 +692,9 @@ function renderEditorTable() {
         ["base_duration_min", "Длит. (мин)", "number"],
         ["release_min", "Доступен с (мин)", "number"],
         ["due_min", "Дедлайн (мин)", "number"],
-        ["priority_weight", "Штраф ₽/ч", "number"],
-        ["allowed_machines", "Допустимые линии", "csv"],
+        ["priority_weight", "Вес/штраф", "number"],
+        ["allowed_machines", "Линии", "csv"],
+        ["predecessor_ids", "Предшеств.", "csv"],
       ],
     },
     machines: {
@@ -610,7 +703,7 @@ function renderEditorTable() {
         ["id", "ID", "text"],
         ["name", "Название линии", "text"],
         ["speed_factor", "Скорость", "number"],
-        ["hourly_cost", "₽/час", "number"],
+        ["hourly_cost", "Ставка/час", "number"],
         ["overtime_threshold_min", "Порог сверхурочн.", "number"],
         ["initial_family", "Нач. семейство", "text"],
         ["maintenance_start_min", "ТО старт (мин)", "nullable_number"],
@@ -622,8 +715,8 @@ function renderEditorTable() {
       cols: [
         ["from_family", "С семейства", "text"],
         ["to_family", "На семейство", "text"],
-        ["setup_min", "Мойка (мин)", "number"],
-        ["setup_cost", "Цена мойки (₽)", "number"],
+        ["setup_min", "Переналадка (мин)", "number"],
+        ["setup_cost", "Стоимость", "number"],
       ],
     },
     materials: {
@@ -698,7 +791,7 @@ function applyResult(res) {
   renderNeuralRadar(res);
 }
 
-async function runOptimization() {
+async function runOptimization({ switchToGantt = false } = {}) {
   if (!state.activeDataset) return;
   if (state.eventSource) {
     state.eventSource.close();
@@ -734,7 +827,7 @@ async function runOptimization() {
       const pt = JSON.parse(ev.data);
       state.liveConvergence.push(pt);
       $("live-iter").textContent = String(pt.iteration);
-      $("live-best").textContent = fmtMoney(pt.best_cost);
+      $("live-best").textContent = fmtCost(pt.best_cost);
       $("live-temp").textContent = pt.temperature.toFixed(1);
       drawLineChart(
         "convergence-canvas",
@@ -758,7 +851,7 @@ async function runOptimization() {
             })),
           },
         ],
-        "₽",
+        "Целевая",
       );
     });
 
@@ -770,8 +863,9 @@ async function runOptimization() {
       $("btn-run-label").textContent = "Упаковать план";
       $("status-strip").classList.add("hidden");
       applyResult(res);
+      if (switchToGantt) switchTab("gantt");
       toast(
-        `Упаковано ${res.operations.length} заказов за ${res.runtime_sec}с (${
+        `Упаковано ${res.operations.length} операций за ${res.runtime_sec}с (${
           res.improvement_vs_edd_pct >= 0 ? "-" : "+"
         }${Math.abs(res.improvement_vs_edd_pct)}% vs EDD)`,
       );
@@ -799,20 +893,176 @@ async function runOptimization() {
   }
 }
 
-async function handleFileUpload(file) {
+async function openImportMapper(file) {
   if (!file) return;
+  if (file.name.toLowerCase().endsWith(".json")) {
+    const form = new FormData();
+    form.append("file", file);
+    try {
+      const saved = await apiFetch("/api/datasets/upload", {
+        method: "POST",
+        body: form,
+      });
+      await loadDatasets(saved.id);
+      toast(`Загружен JSON «${saved.name}»`);
+      await runOptimization({ switchToGantt: true });
+    } catch (err) {
+      toast(err.message, "err");
+    }
+    return;
+  }
+
   const form = new FormData();
   form.append("file", file);
   try {
-    const saved = await apiFetch("/api/datasets/upload", {
+    const insp = await apiFetch("/api/import/inspect", {
       method: "POST",
       body: form,
     });
+    state.pendingImport = { file, inspection: insp, mapping: {} };
+
+    $("map-filename").textContent = insp.filename;
+    $("map-ds-name").value = insp.filename.replace(/\.[^.]+$/, "");
+    $("map-start-iso").value = insp.detected_start_iso || "";
+
+    const fillSheetSelect = (selId, preferredKeywords, allowEmpty) => {
+      const sel = $(selId);
+      sel.innerHTML = allowEmpty
+        ? `<option value="">— нет листа —</option>`
+        : "";
+      let matched = allowEmpty ? "" : insp.sheet_names[0];
+      for (const name of insp.sheet_names) {
+        const opt = document.createElement("option");
+        opt.value = name;
+        opt.textContent = `${name} (${insp.sheets[name].row_count} строк)`;
+        sel.appendChild(opt);
+        const low = name.toLowerCase();
+        if (preferredKeywords.some((kw) => low.includes(kw))) matched = name;
+      }
+      sel.value = matched;
+    };
+
+    fillSheetSelect(
+      "map-jobs-sheet",
+      ["job", "order", "заказ", "операц"],
+      false,
+    );
+    fillSheetSelect("map-mach-sheet", ["mach", "line", "лини", "станк"], true);
+    fillSheetSelect(
+      "map-setup-sheet",
+      ["setup", "change", "перенал", "мойк"],
+      true,
+    );
+    fillSheetSelect(
+      "map-mat-sheet",
+      ["mat", "invent", "сырь", "бом", "bom"],
+      true,
+    );
+
+    renderMapperJobsColumns();
+    $("mapper-modal").classList.remove("hidden");
+  } catch (err) {
+    toast(err.message, "err");
+  }
+}
+
+function renderMapperJobsColumns() {
+  const ctx = state.pendingImport;
+  if (!ctx) return;
+  const sheetName = $("map-jobs-sheet").value;
+  const sheet = ctx.inspection.sheets[sheetName];
+  if (!sheet) return;
+
+  const grid = $("map-columns-grid");
+  grid.innerHTML = "";
+  const mapping = { ...sheet.auto_mapping };
+  ctx.mapping = mapping;
+
+  for (const col of sheet.columns) {
+    const row = document.createElement("div");
+    row.className = "map-row";
+    const lbl = document.createElement("label");
+    lbl.className = "muted mono";
+    lbl.textContent = col;
+    const sel = document.createElement("select");
+    sel.className = "ctrl-select small";
+    for (const [val, label] of JOB_TARGET_FIELDS) {
+      const opt = document.createElement("option");
+      opt.value = val;
+      opt.textContent = label;
+      sel.appendChild(opt);
+    }
+    const guessed = mapping[col];
+    sel.value = JOB_TARGET_FIELDS.some(([v]) => v === guessed)
+      ? guessed
+      : "__ignore__";
+    mapping[col] = sel.value;
+    sel.addEventListener("change", () => {
+      ctx.mapping[col] = sel.value;
+    });
+    row.appendChild(lbl);
+    row.appendChild(sel);
+    grid.appendChild(row);
+  }
+
+  // Render preview table
+  const wrap = $("map-preview-wrap");
+  const tbl = document.createElement("table");
+  tbl.className = "data-table";
+  tbl.innerHTML = `<thead><tr>${sheet.columns.map((c) => `<th>${c}</th>`).join("")}</tr></thead>`;
+  const tb = document.createElement("tbody");
+  for (const r of sheet.preview_rows) {
+    const tr = document.createElement("tr");
+    tr.innerHTML = r.map((cell) => `<td class="mono">${cell}</td>`).join("");
+    tb.appendChild(tr);
+  }
+  tbl.appendChild(tb);
+  wrap.innerHTML = "";
+  wrap.appendChild(tbl);
+}
+
+async function commitMappedImport() {
+  const ctx = state.pendingImport;
+  if (!ctx) return;
+
+  const extraMachRaw = $("map-fallback-machines").value.trim();
+  const explicitMachines = extraMachRaw
+    ? extraMachRaw
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean)
+    : null;
+
+  const spec = {
+    dataset_name: $("map-ds-name").value.trim() || ctx.inspection.filename,
+    jobs_sheet: $("map-jobs-sheet").value,
+    jobs_mapping: ctx.mapping,
+    machines_sheet: $("map-mach-sheet").value || null,
+    setups_sheet: $("map-setup-sheet").value || null,
+    materials_sheet: $("map-mat-sheet").value || null,
+    explicit_machine_ids: explicitMachines,
+    default_setup_min: parseFloat($("map-def-setup-min").value) || 0,
+    default_setup_cost: 0,
+    makespan_per_hour: parseFloat($("map-def-makespan").value) || 0,
+    schedule_start_iso: $("map-start-iso").value.trim() || null,
+  };
+
+  const form = new FormData();
+  form.append("file", ctx.file);
+  form.append("spec_json", JSON.stringify(spec));
+
+  try {
+    const saved = await apiFetch("/api/import/commit", {
+      method: "POST",
+      body: form,
+    });
+    $("mapper-modal").classList.add("hidden");
+    state.pendingImport = null;
     await loadDatasets(saved.id);
     toast(
-      `Загружен файл «${saved.name}» (${saved.jobs.length} заказов, ${saved.machines.length} линий)`,
+      `Импортировано ${saved.jobs.length} заказов и ${saved.machines.length} линий`,
     );
-    await runOptimization();
+    await runOptimization({ switchToGantt: true });
   } catch (err) {
     toast(err.message, "err");
   }
@@ -824,15 +1074,39 @@ function wireEvents() {
   });
 
   $("dataset-select").addEventListener("change", async (e) => {
+    if (!e.target.value) return;
     await selectDataset(e.target.value);
     await runOptimization();
   });
 
-  $("btn-run").addEventListener("click", runOptimization);
+  $("btn-delete-dataset").addEventListener("click", async () => {
+    if (!state.activeDataset) return;
+    try {
+      await apiFetch(
+        `/api/datasets/${encodeURIComponent(state.activeDataset.id)}`,
+        {
+          method: "DELETE",
+        },
+      );
+      toast("Проект удалён");
+      const hasAny = await loadDatasets();
+      if (hasAny) await runOptimization();
+    } catch (err) {
+      toast(err.message, "err");
+    }
+  });
+
+  $("btn-run").addEventListener("click", () =>
+    runOptimization({ switchToGantt: true }),
+  );
 
   $("btn-export-xlsx").addEventListener("click", () => {
     if (!state.activeResult) return;
     window.location.href = `/api/runs/${encodeURIComponent(state.activeResult.run_id)}/export.xlsx`;
+  });
+
+  $("btn-download-blank").addEventListener("click", () => {
+    window.location.href = "/api/templates/blank.xlsx";
   });
 
   $("btn-download-template").addEventListener("click", () => {
@@ -840,14 +1114,83 @@ function wireEvents() {
     window.location.href = `/api/datasets/${encodeURIComponent(state.activeDataset.id)}/template.xlsx`;
   });
 
+  $("btn-load-template").addEventListener("click", async () => {
+    const tid = $("template-select").value;
+    if (!tid) return;
+    try {
+      const saved = await apiFetch(
+        `/api/templates/${encodeURIComponent(tid)}/load`,
+        {
+          method: "POST",
+        },
+      );
+      await loadDatasets(saved.id);
+      toast(`Загружен эталон «${saved.name}»`);
+      await runOptimization({ switchToGantt: true });
+    } catch (err) {
+      toast(err.message, "err");
+    }
+  });
+
+  $("btn-new-empty").addEventListener("click", async () => {
+    const blank = {
+      name: `Производство ${new Date().toLocaleDateString("ru-RU")}`,
+      description: "Пользовательские вводные",
+      machines: [
+        { id: "ЛИНИЯ-1", name: "Линия 1", speed_factor: 1.0, hourly_cost: 0 },
+      ],
+      jobs: [
+        {
+          id: "ЗАК-1",
+          sku: "Изделие 1",
+          family: "ГРУППА_А",
+          quantity: 100,
+          base_duration_min: 60,
+          release_min: 0,
+          due_min: 240,
+          priority_weight: 100,
+          allowed_machines: ["ЛИНИЯ-1"],
+          predecessor_ids: [],
+        },
+      ],
+      setup_rules: [],
+      materials: [],
+      weights: {
+        makespan_per_hour: 0,
+        tardiness_multiplier: 1,
+        setup_multiplier: 1,
+        run_cost_multiplier: 1,
+        overtime_multiplier: 1,
+        stockout_penalty_per_unit: 5000,
+      },
+      default_setup_min: 0,
+      default_setup_cost: 0,
+    };
+    try {
+      const saved = await apiFetch("/api/datasets", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(blank),
+      });
+      await loadDatasets(saved.id);
+      toast("Создан чистый проект — заполните свои строки ниже");
+    } catch (err) {
+      toast(err.message, "err");
+    }
+  });
+
   $("btn-save-dataset").addEventListener("click", async () => {
     if (!state.activeDataset) return;
+    state.activeDataset.name =
+      $("ds-name-input").value.trim() || state.activeDataset.name;
+    state.activeDataset.schedule_start_iso =
+      $("ds-start-iso").value.trim() || null;
     state.activeDataset.weights = {
       makespan_per_hour: parseFloat($("w-makespan").value) || 0,
       tardiness_multiplier: parseFloat($("w-tardiness").value) || 0,
       setup_multiplier: parseFloat($("w-setup").value) || 0,
-      run_cost_multiplier: parseFloat($("w-run").value) || 0,
-      overtime_multiplier: parseFloat($("w-overtime").value) || 0,
+      run_cost_multiplier: parseFloat($("w-run").value) || 1,
+      overtime_multiplier: parseFloat($("w-overtime").value) || 1,
       stockout_penalty_per_unit: parseFloat($("w-stockout").value) || 0,
     };
     try {
@@ -857,8 +1200,8 @@ function wireEvents() {
         body: JSON.stringify(state.activeDataset),
       });
       await loadDatasets(saved.id);
-      toast("Изменения сохранены, запускаю перерасчёт");
-      await runOptimization();
+      toast("Вводные сохранены, запускаю упаковку");
+      await runOptimization({ switchToGantt: true });
     } catch (err) {
       toast(err.message, "err");
     }
@@ -870,23 +1213,24 @@ function wireEvents() {
     if (state.activeSubtab === "jobs") {
       ds.jobs.push({
         id: `ЗАК-${ds.jobs.length + 1}`,
-        sku: "Новый продукт",
-        family: ds.jobs[0]?.family || "ОБЩЕЕ",
-        quantity: 300,
+        sku: "Позиция",
+        family: ds.jobs[0]?.family || "ГРУППА_А",
+        quantity: 100,
         base_duration_min: 45,
         release_min: 0,
         due_min: 300,
-        priority_weight: 15000,
+        priority_weight: 100,
         allowed_machines: [],
+        predecessor_ids: [],
       });
     } else if (state.activeSubtab === "machines") {
       ds.machines.push({
         id: `ЛИНИЯ-${ds.machines.length + 1}`,
         name: `Линия ${ds.machines.length + 1}`,
         speed_factor: 1.0,
-        hourly_cost: 12000,
+        hourly_cost: 0,
         overtime_threshold_min: 480,
-        overtime_cost_per_hour: 22000,
+        overtime_cost_per_hour: 0,
         available_from_min: 0,
         initial_family: "IDLE",
       });
@@ -895,13 +1239,13 @@ function wireEvents() {
         from_family: "А",
         to_family: "Б",
         setup_min: 30,
-        setup_cost: 9000,
+        setup_cost: 0,
       });
     } else {
       ds.materials.push({
         id: `СЫРЬЁ-${ds.materials.length + 1}`,
-        name: "Новое сырьё",
-        initial_stock: 500,
+        name: "Материал",
+        initial_stock: 100,
         replenishment_min: null,
         replenishment_qty: 0,
       });
@@ -910,29 +1254,25 @@ function wireEvents() {
   });
 
   $("file-upload-input").addEventListener("change", (e) => {
-    handleFileUpload(e.target.files[0]);
+    openImportMapper(e.target.files[0]);
     e.target.value = "";
   });
+  $("dropzone-file-input").addEventListener("change", (e) => {
+    openImportMapper(e.target.files[0]);
+    e.target.value = "";
+  });
+  $("map-jobs-sheet").addEventListener("change", renderMapperJobsColumns);
+  $("btn-close-mapper").addEventListener("click", () =>
+    $("mapper-modal").classList.add("hidden"),
+  );
+  $("btn-commit-map").addEventListener("click", commitMappedImport);
 
-  // Модалка вставки из Excel
   $("btn-open-paste").addEventListener("click", () =>
     $("paste-modal").classList.remove("hidden"),
   );
   $("btn-close-paste").addEventListener("click", () =>
     $("paste-modal").classList.add("hidden"),
   );
-  $("btn-paste-demo").addEventListener("click", () => {
-    $("paste-name").value = "Мой завод (из Excel)";
-    $("paste-textarea").value = [
-      "код\tтовар\tсемейство\tдлительность\tдедлайн\tприоритет\tлинии",
-      "З-101\tКефир 2.5%\tМОЛОКО\t45\t180\t28000\tЛИНИЯ-1,ЛИНИЯ-2",
-      "З-102\tСметана 20%\tМОЛОКО\t35\t150\t22000\tЛИНИЯ-1,ЛИНИЯ-2",
-      "З-103\tЙогурт Клубника\tЯГОДЫ\t60\t210\t19000\tЛИНИЯ-2,ЛИНИЯ-3",
-      "З-104\tМусс Шоколадный\tШОКОЛАД\t55\t160\t35000\tЛИНИЯ-3",
-      "З-105\tПудинг Ваниль\tМОЛОКО\t40\t240\t16000\t",
-      "З-106\tСмузи Малина\tЯГОДЫ\t50\t190\t24000\t",
-    ].join("\n");
-  });
   $("btn-paste-submit").addEventListener("click", async () => {
     const raw = $("paste-textarea").value.trim();
     const name = $("paste-name").value.trim() || null;
@@ -948,8 +1288,8 @@ function wireEvents() {
       });
       $("paste-modal").classList.add("hidden");
       await loadDatasets(saved.id);
-      toast(`Импортировано ${saved.jobs.length} заказов из буфера обмена`);
-      await runOptimization();
+      toast(`Импортировано ${saved.jobs.length} заказов`);
+      await runOptimization({ switchToGantt: true });
     } catch (err) {
       toast(err.message, "err");
     }
@@ -964,20 +1304,11 @@ function wireEvents() {
   dz.addEventListener("drop", (e) => {
     e.preventDefault();
     dz.classList.remove("dragover");
-    handleFileUpload(e.dataTransfer.files[0]);
+    openImportMapper(e.dataTransfer.files[0]);
   });
 
   document.querySelectorAll(".tab-btn").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      document
-        .querySelectorAll(".tab-btn")
-        .forEach((b) => b.classList.remove("active"));
-      document
-        .querySelectorAll(".tab-panel")
-        .forEach((p) => p.classList.remove("active"));
-      btn.classList.add("active");
-      $(`tab-${btn.dataset.tab}`).classList.add("active");
-    });
+    btn.addEventListener("click", () => switchTab(btn.dataset.tab));
   });
 
   document.querySelectorAll(".subtab-btn").forEach((btn) => {
@@ -1008,19 +1339,19 @@ function wireEvents() {
     if (!state.activeDataset) return;
     const btn = $("btn-run-benchmark");
     btn.disabled = true;
-    btn.textContent = "Прогоняю 6 движков...";
+    btn.textContent = "Прогоняю 7 движков...";
     try {
       const data = await apiFetch(
-        `/api/benchmark/${encodeURIComponent(state.activeDataset.id)}?time_limit_sec=1.2`,
+        `/api/benchmark/${encodeURIComponent(state.activeDataset.id)}?time_limit_sec=1.5`,
         { method: "POST" },
       );
       renderBenchmarkRows(data.results);
-      toast("Сравнение всех 6 алгоритмов завершено");
+      toast("Бенчмарк всех 7 алгоритмов завершён");
     } catch (err) {
       toast(err.message, "err");
     } finally {
       btn.disabled = false;
-      btn.textContent = "Прогнать все 6 алгоритмов";
+      btn.textContent = "Прогнать все 7 методов";
     }
   });
 
@@ -1058,7 +1389,7 @@ function wireEvents() {
       toast(err.message, "err");
     } finally {
       btn.disabled = false;
-      btn.textContent = "Дообучить нейросеть";
+      btn.textContent = "Дообучить на моих данных";
     }
   });
 }
@@ -1066,9 +1397,12 @@ function wireEvents() {
 (async function init() {
   wireEvents();
   try {
-    await loadDatasets();
+    await loadTemplates();
     await loadNeuralStatus();
-    await runOptimization();
+    const hasDatasets = await loadDatasets();
+    if (hasDatasets) {
+      await runOptimization();
+    }
   } catch (err) {
     toast(`Ошибка запуска: ${err.message}`, "err");
   }

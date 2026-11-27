@@ -14,6 +14,7 @@ class SolverMethod(StrEnum):
     EDD = "edd"
     SPT = "spt"
     WSPT = "wspt"
+    ATCS = "atcs"
     MIN_SETUP = "min_setup"
     ALNS = "alns"
     NEURO_ALNS = "neuro_alns"
@@ -25,9 +26,9 @@ class MachineSpec(BaseModel):
     id: str = Field(..., min_length=1, max_length=64)
     name: str = Field(..., min_length=1, max_length=120)
     speed_factor: float = Field(default=1.0, gt=0.05, le=20.0)
-    hourly_cost: float = Field(default=120.0, ge=0.0)
+    hourly_cost: float = Field(default=0.0, ge=0.0)
     overtime_threshold_min: float = Field(default=480.0, ge=0.0)
-    overtime_cost_per_hour: float = Field(default=220.0, ge=0.0)
+    overtime_cost_per_hour: float = Field(default=0.0, ge=0.0)
     available_from_min: float = Field(default=0.0, ge=0.0)
     initial_family: str = Field(default="IDLE", max_length=64)
     maintenance_start_min: float | None = Field(default=None, ge=0.0)
@@ -54,12 +55,13 @@ class JobSpec(BaseModel):
     id: str = Field(..., min_length=1, max_length=64)
     sku: str = Field(..., min_length=1, max_length=120)
     family: str = Field(default="GENERAL", min_length=1, max_length=64)
-    quantity: float = Field(default=100.0, gt=0.0)
+    quantity: float = Field(default=1.0, gt=0.0)
     base_duration_min: float = Field(..., gt=0.0, le=100_000.0)
     release_min: float = Field(default=0.0, ge=0.0)
     due_min: float = Field(..., gt=0.0)
     priority_weight: float = Field(default=100.0, ge=0.0)
     allowed_machines: list[str] = Field(default_factory=list)
+    predecessor_ids: list[str] = Field(default_factory=list)
     material_id: str | None = Field(default=None, max_length=64)
     material_qty: float = Field(default=0.0, ge=0.0)
 
@@ -98,15 +100,16 @@ class ProblemDataset(BaseModel):
     """Complete scheduling problem payload."""
 
     id: str | None = None
-    name: str = Field(default="Untitled Production Plan", min_length=1, max_length=160)
+    name: str = Field(default="Новый производственный план", min_length=1, max_length=160)
     description: str = Field(default="", max_length=500)
+    schedule_start_iso: str | None = Field(default=None, max_length=40)
     machines: list[MachineSpec] = Field(..., min_length=1)
     jobs: list[JobSpec] = Field(..., min_length=1)
     setup_rules: list[SetupRule] = Field(default_factory=list)
     materials: list[MaterialSpec] = Field(default_factory=list)
     weights: ObjectiveWeights = Field(default_factory=ObjectiveWeights)
-    default_setup_min: float = Field(default=15.0, ge=0.0)
-    default_setup_cost: float = Field(default=30.0, ge=0.0)
+    default_setup_min: float = Field(default=0.0, ge=0.0)
+    default_setup_cost: float = Field(default=0.0, ge=0.0)
 
 
 class DatasetSummary(BaseModel):
@@ -147,6 +150,7 @@ class ScheduledOperation(BaseModel):
     run_cost: float
     overtime_cost: float
     priority_weight: float
+    predecessor_ids: list[str] = Field(default_factory=list)
     material_id: str | None = None
     material_qty: float = 0.0
     neural_risk: float = 0.0
@@ -267,6 +271,7 @@ class OptimizationResult(BaseModel):
     run_id: str
     dataset_id: str
     dataset_name: str
+    schedule_start_iso: str | None = None
     method: SolverMethod
     status: Literal["completed", "failed", "cancelled"]
     runtime_sec: float

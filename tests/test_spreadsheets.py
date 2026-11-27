@@ -10,8 +10,10 @@ from app.domain.models import OptimizationRequest, SolverMethod
 from app.engine.neural import NeuroSchedulePolicy
 from app.io.presets import get_preset_dataset
 from app.io.spreadsheets import (
+    build_dataset_from_mapping,
     export_dataset_template_xlsx,
     export_schedule_report_xlsx,
+    inspect_spreadsheet_payload,
     parse_spreadsheet_upload,
 )
 
@@ -51,3 +53,36 @@ def test_russian_csv_aliases_and_bad_input_rejection() -> None:
 
     with pytest.raises(SchemaImportError):
         parse_spreadsheet_upload("bad.txt", b"hello")
+
+
+def test_datetime_parsing_and_custom_column_mapping() -> None:
+    raw_csv = (
+        "Код_1С;Наименование;Участок;Норма_времени;Дата_старта;Дата_отгрузки;Передел\n"
+        "Z-10;Варение;ВАРКА;90;01.12.2026 08:00;01.12.2026 12:00;\n"
+        "Z-20;Фасовка;ФАСОВКА;45;01.12.2026 08:00;01.12.2026 13:00;Z-10\n"
+    ).encode()
+    insp = inspect_spreadsheet_payload("erp_export.csv", raw_csv)
+    assert insp["detected_start_iso"] == "2026-12-01T08:00:00"
+    sheet_name = insp["sheet_names"][0]
+
+    ds = build_dataset_from_mapping(
+        filename="erp_export.csv",
+        content=raw_csv,
+        dataset_name="Реальный завод 1С",
+        jobs_sheet=sheet_name,
+        jobs_mapping={
+            "Код_1С": "id",
+            "Наименование": "sku",
+            "Участок": "allowed_machines",
+            "Норма_времени": "base_duration_min",
+            "Дата_старта": "release_min",
+            "Дата_отгрузки": "due_min",
+            "Передел": "predecessor_ids",
+        },
+        default_setup_min=0.0,
+        makespan_per_hour=0.0,
+    )
+    assert ds.schedule_start_iso == "2026-12-01T08:00:00"
+    assert ds.jobs[0].due_min == 240.0
+    assert ds.jobs[1].predecessor_ids == ["Z-10"]
+    assert ds.machines[0].hourly_cost == 0.0

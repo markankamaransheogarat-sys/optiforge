@@ -65,7 +65,7 @@ def _job_insertion_cost_delta(
     cand_seq = seq[:pos] + [job_idx] + seq[pos:]
     new_me = evaluate_machine_sequence(problem, m_idx, cand_seq)
 
-    if problem.num_materials == 0:
+    if problem.num_materials == 0 and not problem.has_precedence:
         # Fast O(M) exact delta without full sequence re-evaluation
         old_me = m_evals[m_idx]
         delta_mach = new_me.total_machine_cost - old_me.total_machine_cost
@@ -622,6 +622,7 @@ def run_optimization(
         SolverMethod.EDD,
         SolverMethod.SPT,
         SolverMethod.WSPT,
+        SolverMethod.ATCS,
         SolverMethod.MIN_SETUP,
     ):
         t0 = time.monotonic()
@@ -664,6 +665,7 @@ def run_optimization(
 
     init_pool = [
         method,
+        SolverMethod.ATCS,
         SolverMethod.EDD,
         SolverMethod.MIN_SETUP,
         SolverMethod.WSPT,

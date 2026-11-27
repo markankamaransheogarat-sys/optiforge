@@ -13,6 +13,9 @@ from app.api.jobs import OptimizationJobManager, execute_optimization_sync
 from app.config import Settings
 from app.domain.errors import OptiForgeError
 from app.domain.models import (
+    JobSpec,
+    MachineSpec,
+    ObjectiveWeights,
     OptimizationRequest,
     OptimizationResult,
     ProblemDataset,
@@ -20,9 +23,12 @@ from app.domain.models import (
 )
 from app.engine.compiled import compile_problem
 from app.engine.neural import NeuroSchedulePolicy, train_neural_policy
+from app.io.presets import get_preset_dataset, list_presets
 from app.io.spreadsheets import (
+    build_dataset_from_mapping,
     export_dataset_template_xlsx,
     export_schedule_report_xlsx,
+    inspect_spreadsheet_payload,
     parse_pasted_table,
     parse_spreadsheet_upload,
 )
@@ -119,6 +125,108 @@ async def upload_dataset(
     if len(content) > settings.max_upload_bytes:
         raise OptiForgeError("Uploaded file exceeds 10 MB limit", details={"size": len(content)})
     ds = parse_spreadsheet_upload(file.filename or "upload.csv", content, dataset_name=name)
+    compile_problem(ds)
+    return repo.save_dataset(ds)
+
+
+@router.post("/import/inspect")
+async def inspect_import(
+    request: Request,
+    file: Annotated[UploadFile, File()],
+) -> dict[str, Any]:
+    """Inspect uploaded XLSX/CSV/TSV and return sheets, headers, auto-mapping, and row preview."""
+    settings, _, _, _ = _deps(request)
+    content = await file.read()
+    if len(content) > settings.max_upload_bytes:
+        raise OptiForgeError("Файл превышает лимит 10 МБ", details={"size": len(content)})
+    return inspect_spreadsheet_payload(file.filename or "upload.csv", content)
+
+
+@router.post("/import/commit")
+async def commit_import(
+    request: Request,
+    file: Annotated[UploadFile, File()],
+    spec_json: Annotated[str, Form()],
+) -> ProblemDataset:
+    """Import uploaded XLSX/CSV using confirmed column mappings and explicit parameters."""
+    settings, repo, _, _ = _deps(request)
+    content = await file.read()
+    if len(content) > settings.max_upload_bytes:
+        raise OptiForgeError("Файл превышает лимит 10 МБ", details={"size": len(content)})
+    spec = json.loads(spec_json)
+    ds = build_dataset_from_mapping(
+        filename=file.filename or "upload.csv",
+        content=content,
+        dataset_name=spec.get("dataset_name") or (file.filename or "Новый план"),
+        jobs_sheet=spec["jobs_sheet"],
+        jobs_mapping=spec["jobs_mapping"],
+        machines_sheet=spec.get("machines_sheet") or None,
+        machines_mapping=spec.get("machines_mapping") or None,
+        setups_sheet=spec.get("setups_sheet") or None,
+        setups_mapping=spec.get("setups_mapping") or None,
+        materials_sheet=spec.get("materials_sheet") or None,
+        materials_mapping=spec.get("materials_mapping") or None,
+        explicit_machine_ids=spec.get("explicit_machine_ids") or None,
+        default_setup_min=float(spec.get("default_setup_min") or 0.0),
+        default_setup_cost=float(spec.get("default_setup_cost") or 0.0),
+        makespan_per_hour=float(spec.get("makespan_per_hour") or 0.0),
+        schedule_start_iso=spec.get("schedule_start_iso") or None,
+    )
+    compile_problem(ds)
+    return repo.save_dataset(ds)
+
+
+@router.get("/templates")
+async def list_reference_templates() -> list[dict[str, Any]]:
+    """List optional reference enterprise templates (not mixed with user workspace until loaded)."""
+    return [
+        {
+            "id": ds.id,
+            "name": ds.name,
+            "description": ds.description,
+            "machine_count": len(ds.machines),
+            "job_count": len(ds.jobs),
+        }
+        for ds in list_presets()
+    ]
+
+
+@router.get("/templates/blank.xlsx")
+async def download_blank_template() -> Response:
+    """Download a clean multi-sheet blank Excel template with exact column headers."""
+    blank = ProblemDataset(
+        name="Шаблон производства",
+        machines=[
+            MachineSpec(id="ЛИНИЯ-1", name="Линия 1", speed_factor=1.0),
+        ],
+        jobs=[
+            JobSpec(
+                id="ЗАК-001",
+                sku="Пример позиции (замените своими строками)",
+                family="ГРУППА_А",
+                quantity=100.0,
+                base_duration_min=60.0,
+                release_min=0.0,
+                due_min=240.0,
+                priority_weight=100.0,
+                allowed_machines=["ЛИНИЯ-1"],
+            )
+        ],
+        weights=ObjectiveWeights(makespan_per_hour=0.0),
+    )
+    xlsx_bytes = export_dataset_template_xlsx(blank)
+    return Response(
+        content=xlsx_bytes,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": 'attachment; filename="optiforge_blank_template.xlsx"'},
+    )
+
+
+@router.post("/templates/{template_id}/load")
+async def load_reference_template(template_id: str, request: Request) -> ProblemDataset:
+    """Explicitly copy an optional reference template into the user workspace."""
+    _, repo, _, _ = _deps(request)
+    ds = get_preset_dataset(template_id)
     compile_problem(ds)
     return repo.save_dataset(ds)
 
@@ -259,6 +367,7 @@ async def benchmark_all_methods(
         SolverMethod.EDD,
         SolverMethod.SPT,
         SolverMethod.WSPT,
+        SolverMethod.ATCS,
         SolverMethod.MIN_SETUP,
         SolverMethod.ALNS,
         SolverMethod.NEURO_ALNS,

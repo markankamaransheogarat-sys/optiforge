@@ -1,4 +1,4 @@
-"""Smart CSV / multi-sheet XLSX parser and executive Excel report exporter."""
+"""Smart CSV/XLSX parser with calendar datetime support, column mapping, and Russian Excel export."""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ import csv
 import io
 import json
 import re
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 from openpyxl import Workbook, load_workbook
@@ -24,83 +25,133 @@ from app.domain.models import (
 )
 
 _HEADER_ALIASES: dict[str, str] = {
-    # Job fields (EN + RU)
+    # Заказы / Операции (EN + RU)
     "id": "id",
     "job_id": "id",
     "order_id": "id",
     "код": "id",
+    "код_заказа": "id",
     "номер": "id",
+    "номер_заказа": "id",
     "sku": "sku",
     "product": "sku",
     "name": "sku",
     "товар": "sku",
+    "продукт": "sku",
     "наименование": "sku",
+    "артикул": "sku",
     "family": "family",
     "group": "family",
     "семейство": "family",
     "группа": "family",
+    "тип": "family",
     "quantity": "quantity",
     "qty": "quantity",
     "количество": "quantity",
     "объем": "quantity",
+    "партия": "quantity",
     "base_duration_min": "base_duration_min",
     "duration_min": "base_duration_min",
     "duration": "base_duration_min",
     "длительность": "base_duration_min",
+    "длительность_мин": "base_duration_min",
     "время_мин": "base_duration_min",
+    "норма_мин": "base_duration_min",
     "release_min": "release_min",
     "release": "release_min",
+    "release_date": "release_min",
     "доступен_с": "release_min",
+    "дата_старта": "release_min",
     "due_min": "due_min",
     "due": "due_min",
+    "due_date": "due_min",
     "deadline": "due_min",
     "дедлайн": "due_min",
     "срок": "due_min",
+    "дата_отгрузки": "due_min",
+    "срок_сдачи": "due_min",
     "priority_weight": "priority_weight",
     "priority": "priority_weight",
     "weight": "priority_weight",
     "приоритет": "priority_weight",
     "штраф": "priority_weight",
+    "штраф_час": "priority_weight",
     "allowed_machines": "allowed_machines",
     "machines": "allowed_machines",
     "линии": "allowed_machines",
+    "линия": "allowed_machines",
     "станки": "allowed_machines",
+    "участок": "allowed_machines",
+    "predecessor_ids": "predecessor_ids",
+    "predecessors": "predecessor_ids",
+    "предшественник": "predecessor_ids",
+    "предшественники": "predecessor_ids",
+    "зависит_от": "predecessor_ids",
     "material_id": "material_id",
     "material": "material_id",
     "сырье": "material_id",
+    "материал": "material_id",
     "material_qty": "material_qty",
     "расход_сырья": "material_qty",
-    # Machine fields
+    # Линии / Станки
     "speed_factor": "speed_factor",
     "speed": "speed_factor",
     "скорость": "speed_factor",
+    "производительность": "speed_factor",
     "hourly_cost": "hourly_cost",
     "cost_per_hour": "hourly_cost",
     "стоимость_часа": "hourly_cost",
+    "ставка_час": "hourly_cost",
     "overtime_threshold_min": "overtime_threshold_min",
+    "порог_сверхурочных": "overtime_threshold_min",
     "overtime_cost_per_hour": "overtime_cost_per_hour",
+    "сверхурочные_час": "overtime_cost_per_hour",
     "available_from_min": "available_from_min",
+    "доступна_с": "available_from_min",
     "initial_family": "initial_family",
+    "начальное_семейство": "initial_family",
     "maintenance_start_min": "maintenance_start_min",
+    "то_старт": "maintenance_start_min",
     "maintenance_end_min": "maintenance_end_min",
-    # Setup fields
+    "то_конец": "maintenance_end_min",
+    # Переналадки
     "from_family": "from_family",
     "from": "from_family",
     "от": "from_family",
+    "с_семейства": "from_family",
     "to_family": "to_family",
     "to": "to_family",
     "к": "to_family",
+    "на_семейство": "to_family",
     "setup_min": "setup_min",
     "переналадка_мин": "setup_min",
+    "мойка_мин": "setup_min",
     "setup_cost": "setup_cost",
     "переналадка_стоимость": "setup_cost",
-    # Material fields
+    "мойка_цена": "setup_cost",
+    # Сырьё
     "initial_stock": "initial_stock",
     "stock": "initial_stock",
     "остаток": "initial_stock",
+    "начальный_остаток": "initial_stock",
     "replenishment_min": "replenishment_min",
+    "поступление_время": "replenishment_min",
     "replenishment_qty": "replenishment_qty",
+    "поступление_объем": "replenishment_qty",
 }
+
+_DT_FORMATS: tuple[str, ...] = (
+    "%Y-%m-%d %H:%M:%S",
+    "%Y-%m-%d %H:%M",
+    "%Y-%m-%dT%H:%M:%S",
+    "%Y-%m-%dT%H:%M",
+    "%Y-%m-%d",
+    "%d.%m.%Y %H:%M:%S",
+    "%d.%m.%Y %H:%M",
+    "%d.%m.%Y",
+    "%d/%m/%Y %H:%M",
+    "%d/%m/%Y",
+)
 
 
 def _normalize_header(raw: Any) -> str:
@@ -108,56 +159,148 @@ def _normalize_header(raw: Any) -> str:
     return _HEADER_ALIASES.get(clean, clean)
 
 
+def _try_parse_datetime(val: Any) -> datetime | None:
+    if isinstance(val, datetime):
+        return val.replace(tzinfo=None)
+    if isinstance(val, date):
+        return datetime(val.year, val.month, val.day)
+    if not isinstance(val, str):
+        return None
+    s = val.strip()
+    if not s:
+        return None
+    # Reject plain numeric strings
+    if re.fullmatch(r"[-+]?\d+(?:[.,]\d+)?", s):
+        return None
+    for fmt in _DT_FORMATS:
+        try:
+            return datetime.strptime(s, fmt)
+        except ValueError:
+            continue
+    try:
+        dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
+        return dt.replace(tzinfo=None)
+    except ValueError:
+        return None
+
+
 def _to_float(val: Any, default: float | None = None) -> float | None:
     if val is None or str(val).strip() == "":
         return default
+    if isinstance(val, (int, float)):
+        return float(val)
     try:
-        return float(str(val).replace(",", ".").strip())
+        return float(str(val).replace("\u00a0", "").replace(" ", "").replace(",", ".").strip())
     except ValueError as exc:
-        raise SchemaImportError(f"Expected numeric value, got '{val}'") from exc
+        raise SchemaImportError(f"Ожидалось число, получено '{val}'") from exc
 
 
-def _parse_rows_to_dicts(rows: list[list[Any]]) -> list[dict[str, Any]]:
+def _parse_time_value(
+    val: Any,
+    anchor: datetime | None,
+    default: float | None = None,
+) -> float | None:
+    """Parse either numeric minutes or a calendar datetime relative to anchor."""
+    if val is None or str(val).strip() == "":
+        return default
+    dt = _try_parse_datetime(val)
+    if dt is not None:
+        if anchor is None:
+            return 0.0
+        return round((dt - anchor).total_seconds() / 60.0, 2)
+    return _to_float(val, default=default)
+
+
+def _detect_anchor_datetime(records_list: list[list[dict[str, Any]]]) -> datetime | None:
+    """Find the earliest calendar timestamp across time columns if dates are used."""
+    time_keys = (
+        "release_min",
+        "due_min",
+        "available_from_min",
+        "maintenance_start_min",
+        "maintenance_end_min",
+        "replenishment_min",
+    )
+    found: list[datetime] = []
+    for recs in records_list:
+        for rec in recs:
+            for k in time_keys:
+                dt = _try_parse_datetime(rec.get(k))
+                if dt is not None:
+                    found.append(dt)
+    return min(found) if found else None
+
+
+def _split_csv_list(raw: Any) -> list[str]:
+    if raw is None or str(raw).strip() == "":
+        return []
+    return [part.strip() for part in re.split(r"[,;|]+", str(raw)) if part.strip()]
+
+
+def _extract_raw_rows_from_delimited(text: str) -> list[list[Any]]:
+    lines = [ln for ln in text.splitlines() if ln.strip()]
+    if len(lines) < 2:
+        raise SchemaImportError(
+            "Таблица должна содержать строку заголовков и хотя бы одну строку данных"
+        )
+    head = lines[0]
+    if head.count("\t") >= max(head.count(";"), head.count(","), 1):
+        sep = "\t"
+    elif head.count(";") > head.count(","):
+        sep = ";"
+    else:
+        sep = ","
+    return list(csv.reader(io.StringIO("\n".join(lines)), delimiter=sep))
+
+
+def _rows_to_records(
+    rows: list[list[Any]],
+    custom_mapping: dict[str, str] | None = None,
+) -> list[dict[str, Any]]:
     non_empty = [r for r in rows if any(cell is not None and str(cell).strip() != "" for cell in r)]
     if len(non_empty) < 2:
         return []
-    headers = [_normalize_header(h) for h in non_empty[0]]
+    raw_headers = [str(h or "").strip() for h in non_empty[0]]
+    mapped_headers = [
+        (custom_mapping[h] if custom_mapping and h in custom_mapping else _normalize_header(h))
+        for h in raw_headers
+    ]
     records: list[dict[str, Any]] = []
     for r in non_empty[1:]:
         rec: dict[str, Any] = {}
-        for idx, h in enumerate(headers):
-            if not h:
+        for idx, h in enumerate(mapped_headers):
+            if not h or h == "__ignore__":
                 continue
-            val = r[idx] if idx < len(r) else None
-            rec[h] = val
+            rec[h] = r[idx] if idx < len(r) else None
         if any(v is not None and str(v).strip() != "" for v in rec.values()):
             records.append(rec)
     return records
 
 
-def _parse_jobs(records: list[dict[str, Any]]) -> list[JobSpec]:
+def _parse_jobs(records: list[dict[str, Any]], anchor: datetime | None) -> list[JobSpec]:
     jobs: list[JobSpec] = []
     for idx, rec in enumerate(records, start=1):
-        j_id = str(rec.get("id") or f"J{idx:03d}").strip()
-        sku = str(rec.get("sku") or f"SKU-{j_id}").strip()
-        family = str(rec.get("family") or "GENERAL").strip()
-        qty = _to_float(rec.get("quantity"), 100.0) or 100.0
+        j_id = str(rec.get("id") or f"З-{idx:03d}").strip()
+        sku = str(rec.get("sku") or j_id).strip()
+        family = str(rec.get("family") or "ОБЩЕЕ").strip()
+        qty = _to_float(rec.get("quantity"), 1.0) or 1.0
         dur = _to_float(rec.get("base_duration_min"), None)
         if dur is None or dur <= 0:
             raise SchemaImportError(
-                f"Row {idx}: missing valid positive 'base_duration_min' for job '{j_id}'"
+                f"Строка {idx} (заказ '{j_id}'): отсутствует положительная длительность (base_duration_min / длительность)"
             )
-        rel = _to_float(rec.get("release_min"), 0.0) or 0.0
-        due = _to_float(rec.get("due_min"), rel + dur * 3.0)
-        assert due is not None
-        prio = _to_float(rec.get("priority_weight"), 100.0) or 100.0
+        rel = _parse_time_value(rec.get("release_min"), anchor, 0.0) or 0.0
+        rel = max(0.0, rel)
+        due = _parse_time_value(rec.get("due_min"), anchor, None)
+        if due is None:
+            raise SchemaImportError(
+                f"Строка {idx} (заказ '{j_id}'): отсутствует срок сдачи / дедлайн (due_min / дедлайн)"
+            )
+        prio = _to_float(rec.get("priority_weight"), 100.0)
+        assert prio is not None
 
-        raw_allowed = rec.get("allowed_machines")
-        allowed: list[str] = []
-        if raw_allowed is not None and str(raw_allowed).strip() != "":
-            allowed = [
-                part.strip() for part in re.split(r"[,;|]+", str(raw_allowed)) if part.strip()
-            ]
+        allowed = _split_csv_list(rec.get("allowed_machines"))
+        preds = _split_csv_list(rec.get("predecessor_ids"))
 
         mat_id_raw = rec.get("material_id")
         mat_id = (
@@ -176,6 +319,7 @@ def _parse_jobs(records: list[dict[str, Any]]) -> list[JobSpec]:
                 due_min=max(due, 1.0),
                 priority_weight=prio,
                 allowed_machines=allowed,
+                predecessor_ids=preds,
                 material_id=mat_id,
                 material_qty=mat_qty,
             )
@@ -183,22 +327,23 @@ def _parse_jobs(records: list[dict[str, Any]]) -> list[JobSpec]:
     return jobs
 
 
-def _parse_machines(records: list[dict[str, Any]]) -> list[MachineSpec]:
+def _parse_machines(records: list[dict[str, Any]], anchor: datetime | None) -> list[MachineSpec]:
     machines: list[MachineSpec] = []
     for idx, rec in enumerate(records, start=1):
-        m_id = str(rec.get("id") or f"M{idx}").strip()
-        name = str(rec.get("sku") or rec.get("name") or f"Line {m_id}").strip()
-        maint_s = _to_float(rec.get("maintenance_start_min"), None)
-        maint_e = _to_float(rec.get("maintenance_end_min"), None)
+        m_id = str(rec.get("id") or f"ЛИНИЯ-{idx}").strip()
+        name = str(rec.get("sku") or rec.get("name") or m_id).strip()
+        avail = max(0.0, _parse_time_value(rec.get("available_from_min"), anchor, 0.0) or 0.0)
+        maint_s = _parse_time_value(rec.get("maintenance_start_min"), anchor, None)
+        maint_e = _parse_time_value(rec.get("maintenance_end_min"), anchor, None)
         machines.append(
             MachineSpec(
                 id=m_id,
                 name=name,
                 speed_factor=_to_float(rec.get("speed_factor"), 1.0) or 1.0,
-                hourly_cost=_to_float(rec.get("hourly_cost"), 120.0) or 120.0,
+                hourly_cost=_to_float(rec.get("hourly_cost"), 0.0) or 0.0,
                 overtime_threshold_min=_to_float(rec.get("overtime_threshold_min"), 480.0) or 480.0,
-                overtime_cost_per_hour=_to_float(rec.get("overtime_cost_per_hour"), 220.0) or 220.0,
-                available_from_min=_to_float(rec.get("available_from_min"), 0.0) or 0.0,
+                overtime_cost_per_hour=_to_float(rec.get("overtime_cost_per_hour"), 0.0) or 0.0,
+                available_from_min=avail,
                 initial_family=str(rec.get("initial_family") or "IDLE").strip(),
                 maintenance_start_min=maint_s,
                 maintenance_end_min=maint_e,
@@ -213,7 +358,9 @@ def _parse_setup_rules(records: list[dict[str, Any]]) -> list[SetupRule]:
         fa = str(rec.get("from_family") or "").strip()
         fb = str(rec.get("to_family") or "").strip()
         if not fa or not fb:
-            raise SchemaImportError(f"SetupRules row {idx}: missing 'from_family' or 'to_family'")
+            raise SchemaImportError(
+                f"Переналадки, строка {idx}: не указано 'from_family' или 'to_family'"
+            )
         rules.append(
             SetupRule(
                 from_family=fa,
@@ -225,69 +372,196 @@ def _parse_setup_rules(records: list[dict[str, Any]]) -> list[SetupRule]:
     return rules
 
 
-def _parse_materials(records: list[dict[str, Any]]) -> list[MaterialSpec]:
+def _parse_materials(records: list[dict[str, Any]], anchor: datetime | None) -> list[MaterialSpec]:
     materials: list[MaterialSpec] = []
     for idx, rec in enumerate(records, start=1):
-        mat_id = str(rec.get("id") or f"MAT{idx}").strip()
+        mat_id = str(rec.get("id") or f"СЫРЬЁ-{idx}").strip()
         name = str(rec.get("sku") or rec.get("name") or mat_id).strip()
+        rep_min = _parse_time_value(rec.get("replenishment_min"), anchor, None)
         materials.append(
             MaterialSpec(
                 id=mat_id,
                 name=name,
                 initial_stock=_to_float(rec.get("initial_stock"), 0.0) or 0.0,
-                replenishment_min=_to_float(rec.get("replenishment_min"), None),
+                replenishment_min=rep_min,
                 replenishment_qty=_to_float(rec.get("replenishment_qty"), 0.0) or 0.0,
             )
         )
     return materials
 
 
-def _default_machines_for_jobs(jobs: list[JobSpec]) -> list[MachineSpec]:
-    """Infer machine list from allowed_machines or provision 3 balanced lines."""
-    discovered: list[str] = []
-    seen: set[str] = set()
+def _default_machines_for_jobs(
+    jobs: list[JobSpec],
+    explicit_machine_ids: list[str] | None = None,
+) -> list[MachineSpec]:
+    """Build machine list strictly from explicit IDs or job allowed_machines (or 1 default line)."""
+    discovered: list[str] = list(explicit_machine_ids or [])
+    seen = set(discovered)
     for j in jobs:
         for mid in j.allowed_machines:
             if mid not in seen:
                 seen.add(mid)
                 discovered.append(mid)
     if not discovered:
-        discovered = ["LINE-1", "LINE-2", "LINE-3"]
-    return [MachineSpec(id=mid, name=f"Production {mid}", speed_factor=1.0) for mid in discovered]
+        discovered = ["ЛИНИЯ-1", "ЛИНИЯ-2"]
+    return [MachineSpec(id=mid, name=mid, speed_factor=1.0) for mid in discovered]
 
 
-def _parse_delimited_text(
-    text: str, source_label: str, dataset_name: str | None = None
+def _extract_workbook_sheets(filename: str, content: bytes) -> dict[str, list[list[Any]]]:
+    lower = filename.lower()
+    if lower.endswith(".xlsx"):
+        try:
+            wb = load_workbook(io.BytesIO(content), data_only=True, read_only=True)
+        except Exception as exc:
+            raise SchemaImportError(f"Не удалось открыть книгу XLSX: {exc}") from exc
+        sheets: dict[str, list[list[Any]]] = {}
+        for name in wb.sheetnames:
+            ws = wb[name]
+            rows = [list(r) for r in ws.iter_rows(values_only=True)]
+            non_empty = [r for r in rows if any(c is not None and str(c).strip() != "" for c in r)]
+            if len(non_empty) >= 2:
+                sheets[name] = non_empty
+        if not sheets:
+            raise SchemaImportError("В книге XLSX не найдены листы с таблицами данных")
+        return sheets
+
+    if lower.endswith(".csv") or lower.endswith(".tsv") or lower.endswith(".txt"):
+        try:
+            text = content.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            text = content.decode("cp1251", errors="replace")
+        return {"Orders": _extract_raw_rows_from_delimited(text)}
+
+    raise SchemaImportError("Неподдерживаемый формат. Загрузите .xlsx, .csv, .tsv или .json")
+
+
+def inspect_spreadsheet_payload(
+    filename: str,
+    content: bytes,
+) -> dict[str, Any]:
+    """Inspect uploaded spreadsheet and return sheet schemas, auto-mappings, and row previews."""
+    sheets = _extract_workbook_sheets(filename, content)
+    out_sheets: dict[str, Any] = {}
+    all_recs: list[list[dict[str, Any]]] = []
+
+    for s_name, rows in sheets.items():
+        headers = [str(h or "").strip() for h in rows[0] if h is not None and str(h).strip() != ""]
+        auto_map = {h: _normalize_header(h) for h in headers}
+        preview = [
+            [
+                cell.isoformat()
+                if isinstance(cell, (datetime, date))
+                else ("" if cell is None else str(cell))
+                for cell in r[: len(headers)]
+            ]
+            for r in rows[1:7]
+        ]
+        recs = _rows_to_records(rows)
+        all_recs.append(recs)
+        out_sheets[s_name] = {
+            "columns": headers,
+            "auto_mapping": auto_map,
+            "preview_rows": preview,
+            "row_count": max(len(rows) - 1, 0),
+        }
+
+    anchor = _detect_anchor_datetime(all_recs)
+    return {
+        "filename": filename,
+        "sheet_names": list(sheets.keys()),
+        "sheets": out_sheets,
+        "detected_start_iso": anchor.isoformat() if anchor else None,
+    }
+
+
+def build_dataset_from_mapping(
+    *,
+    filename: str,
+    content: bytes,
+    dataset_name: str,
+    jobs_sheet: str,
+    jobs_mapping: dict[str, str],
+    machines_sheet: str | None = None,
+    machines_mapping: dict[str, str] | None = None,
+    setups_sheet: str | None = None,
+    setups_mapping: dict[str, str] | None = None,
+    materials_sheet: str | None = None,
+    materials_mapping: dict[str, str] | None = None,
+    explicit_machine_ids: list[str] | None = None,
+    default_setup_min: float = 0.0,
+    default_setup_cost: float = 0.0,
+    makespan_per_hour: float = 0.0,
+    schedule_start_iso: str | None = None,
 ) -> ProblemDataset:
-    lines = [ln for ln in text.splitlines() if ln.strip()]
-    if len(lines) < 2:
-        raise SchemaImportError(
-            "Таблица должна содержать строку заголовков и хотя бы одну строку данных"
-        )
-    head = lines[0]
-    if head.count("\t") >= max(head.count(";"), head.count(","), 1):
-        sep = "\t"
-    elif head.count(";") > head.count(","):
-        sep = ";"
-    else:
-        sep = ","
-    rows = list(csv.reader(io.StringIO("\n".join(lines)), delimiter=sep))
-    records = _parse_rows_to_dicts(rows)
-    if not records:
-        raise SchemaImportError("В таблице не найдены строки с данными")
-    jobs = _parse_jobs(records)
-    machines = _default_machines_for_jobs(jobs)
+    """Build a strict ProblemDataset using explicit user column mappings with zero invented rates."""
+    sheets = _extract_workbook_sheets(filename, content)
+    if jobs_sheet not in sheets:
+        raise SchemaImportError(f"Лист '{jobs_sheet}' не найден")
+
+    job_recs = _rows_to_records(sheets[jobs_sheet], custom_mapping=jobs_mapping)
+    if not job_recs:
+        raise SchemaImportError(f"На листе '{jobs_sheet}' нет строк заказов")
+
+    mach_recs = (
+        _rows_to_records(sheets[machines_sheet], custom_mapping=machines_mapping)
+        if machines_sheet and machines_sheet in sheets
+        else []
+    )
+    setup_recs = (
+        _rows_to_records(sheets[setups_sheet], custom_mapping=setups_mapping)
+        if setups_sheet and setups_sheet in sheets
+        else []
+    )
+    mat_recs = (
+        _rows_to_records(sheets[materials_sheet], custom_mapping=materials_mapping)
+        if materials_sheet and materials_sheet in sheets
+        else []
+    )
+
+    anchor = _try_parse_datetime(schedule_start_iso) if schedule_start_iso else None
+    if anchor is None:
+        anchor = _detect_anchor_datetime([job_recs, mach_recs, mat_recs])
+
+    jobs = _parse_jobs(job_recs, anchor)
+    machines = (
+        _parse_machines(mach_recs, anchor)
+        if mach_recs
+        else _default_machines_for_jobs(jobs, explicit_machine_ids)
+    )
+    setups = _parse_setup_rules(setup_recs) if setup_recs else []
+    materials = _parse_materials(mat_recs, anchor) if mat_recs else []
+
     return ProblemDataset(
-        name=dataset_name or f"Импорт ({source_label})",
-        description=f"Загружено из {source_label} ({len(jobs)} заказов)",
+        name=dataset_name.strip() or filename,
+        description=f"Пользовательские вводные из {filename} ({len(jobs)} заказов, {len(machines)} линий)",
+        schedule_start_iso=anchor.isoformat() if anchor else None,
         machines=machines,
         jobs=jobs,
+        setup_rules=setups,
+        materials=materials,
+        weights=ObjectiveWeights(makespan_per_hour=makespan_per_hour),
+        default_setup_min=default_setup_min,
+        default_setup_cost=default_setup_cost,
     )
 
 
 def parse_pasted_table(raw_text: str, dataset_name: str | None = None) -> ProblemDataset:
     """Parse raw TSV/CSV text pasted directly from Excel or Google Sheets."""
-    return _parse_delimited_text(raw_text, "буфера обмена Excel/CSV", dataset_name=dataset_name)
+    rows = _extract_raw_rows_from_delimited(raw_text)
+    recs = _rows_to_records(rows)
+    if not recs:
+        raise SchemaImportError("Вставленная таблица не содержит данных")
+    anchor = _detect_anchor_datetime([recs])
+    jobs = _parse_jobs(recs, anchor)
+    machines = _default_machines_for_jobs(jobs)
+    return ProblemDataset(
+        name=dataset_name or f"Импорт из Excel ({len(jobs)} зак.)",
+        description=f"Загружено из буфера обмена ({len(jobs)} заказов)",
+        schedule_start_iso=anchor.isoformat() if anchor else None,
+        machines=machines,
+        jobs=jobs,
+        weights=ObjectiveWeights(makespan_per_hour=0.0),
+    )
 
 
 def parse_spreadsheet_upload(
@@ -308,57 +582,42 @@ def parse_spreadsheet_upload(
         except Exception as exc:
             raise SchemaImportError(f"Некорректный JSON-файл: {exc}") from exc
 
-    if lower.endswith(".csv") or lower.endswith(".tsv") or lower.endswith(".txt"):
-        try:
-            text = content.decode("utf-8-sig")
-        except UnicodeDecodeError:
-            text = content.decode("cp1251", errors="replace")
-        return _parse_delimited_text(text, filename, dataset_name=inferred_name)
+    sheets = _extract_workbook_sheets(filename, content)
+    sheet_map = {name.strip().lower(): name for name in sheets}
 
-    if lower.endswith(".xlsx"):
-        try:
-            wb = load_workbook(io.BytesIO(content), data_only=True, read_only=True)
-        except Exception as exc:
-            raise SchemaImportError(f"Could not open XLSX workbook: {exc}") from exc
+    def _pick_recs(candidates: tuple[str, ...]) -> list[dict[str, Any]]:
+        for cand in candidates:
+            if cand in sheet_map:
+                return _rows_to_records(sheets[sheet_map[cand]])
+        return []
 
-        sheet_map = {name.strip().lower(): name for name in wb.sheetnames}
+    job_recs = _pick_recs(("jobs", "orders", "заказы", "операции"))
+    if not job_recs:
+        first_sheet = next(iter(sheets.values()))
+        job_recs = _rows_to_records(first_sheet)
+    if not job_recs:
+        raise SchemaImportError("Не найдена таблица заказов")
 
-        def _read_sheet(candidates: tuple[str, ...]) -> list[dict[str, Any]]:
-            for cand in candidates:
-                if cand in sheet_map:
-                    ws = wb[sheet_map[cand]]
-                    return _parse_rows_to_dicts([list(r) for r in ws.iter_rows(values_only=True)])
-            return []
+    mach_recs = _pick_recs(("machines", "lines", "линии", "станки"))
+    setup_recs = _pick_recs(("setuprules", "setup_rules", "setup", "changeovers", "переналадки"))
+    mat_recs = _pick_recs(("materials", "inventory", "сырье", "сырьё"))
 
-        job_recs = _read_sheet(("jobs", "orders", "заказы", "операции"))
-        if not job_recs and wb.sheetnames:
-            # Fallback to first sheet as jobs table
-            ws0 = wb[wb.sheetnames[0]]
-            job_recs = _parse_rows_to_dicts([list(r) for r in ws0.iter_rows(values_only=True)])
-        if not job_recs:
-            raise SchemaImportError("XLSX workbook does not contain a valid Jobs/Orders sheet")
+    anchor = _detect_anchor_datetime([job_recs, mach_recs, mat_recs])
+    jobs = _parse_jobs(job_recs, anchor)
+    machines = _parse_machines(mach_recs, anchor) if mach_recs else _default_machines_for_jobs(jobs)
+    setups = _parse_setup_rules(setup_recs) if setup_recs else []
+    materials = _parse_materials(mat_recs, anchor) if mat_recs else []
 
-        jobs = _parse_jobs(job_recs)
-        mach_recs = _read_sheet(("machines", "lines", "линии", "станки"))
-        machines = _parse_machines(mach_recs) if mach_recs else _default_machines_for_jobs(jobs)
-        setup_recs = _read_sheet(
-            ("setuprules", "setup_rules", "setup", "changeovers", "переналадки")
-        )
-        setups = _parse_setup_rules(setup_recs) if setup_recs else []
-        mat_recs = _read_sheet(("materials", "inventory", "сырье"))
-        materials = _parse_materials(mat_recs) if mat_recs else []
-
-        return ProblemDataset(
-            name=inferred_name,
-            description=f"Imported from XLSX ({filename})",
-            machines=machines,
-            jobs=jobs,
-            setup_rules=setups,
-            materials=materials,
-            weights=ObjectiveWeights(),
-        )
-
-    raise SchemaImportError("Unsupported file format. Please upload .xlsx, .csv, or .json")
+    return ProblemDataset(
+        name=inferred_name,
+        description=f"Импортировано из {filename} ({len(jobs)} заказов)",
+        schedule_start_iso=anchor.isoformat() if anchor else None,
+        machines=machines,
+        jobs=jobs,
+        setup_rules=setups,
+        materials=materials,
+        weights=ObjectiveWeights(makespan_per_hour=0.0),
+    )
 
 
 def _style_sheet_header(ws: Any, headers: list[str], fill_hex: str = "0F172A") -> None:
@@ -402,6 +661,7 @@ def export_dataset_template_xlsx(dataset: ProblemDataset) -> bytes:
             "due_min",
             "priority_weight",
             "allowed_machines",
+            "predecessor_ids",
             "material_id",
             "material_qty",
         ],
@@ -418,6 +678,7 @@ def export_dataset_template_xlsx(dataset: ProblemDataset) -> bytes:
                 j.due_min,
                 j.priority_weight,
                 ",".join(j.allowed_machines),
+                ",".join(j.predecessor_ids),
                 j.material_id or "",
                 j.material_qty,
             ]
@@ -487,6 +748,16 @@ def export_dataset_template_xlsx(dataset: ProblemDataset) -> bytes:
 def export_schedule_report_xlsx(result: OptimizationResult) -> bytes:
     """Generate a multi-sheet executive Excel schedule & KPI report in Russian."""
     wb = Workbook()
+    anchor = (
+        datetime.fromisoformat(result.schedule_start_iso).replace(tzinfo=None)
+        if result.schedule_start_iso
+        else None
+    )
+
+    def _fmt_dt(offset_min: float) -> str:
+        if anchor is None:
+            return ""
+        return (anchor + timedelta(minutes=offset_min)).strftime("%d.%m.%Y %H:%M")
 
     # Лист 1: Сводка KPI
     ws_kpi = wb.active
@@ -495,6 +766,7 @@ def export_schedule_report_xlsx(result: OptimizationResult) -> bytes:
     k = result.kpis
     rows = [
         ("Сценарий / Датасет", result.dataset_name, f"ID запуска: {result.run_id}"),
+        ("Календарный старт", result.schedule_start_iso or "Относительные минуты", ""),
         (
             "Алгоритм расчёта",
             result.method.value.upper(),
@@ -502,26 +774,22 @@ def export_schedule_report_xlsx(result: OptimizationResult) -> bytes:
         ),
         ("Время расчёта (сек)", result.runtime_sec, f"Seed: {result.seed}"),
         (
-            "Суммарные издержки (₽)",
+            "Суммарные издержки",
             k.total_cost,
             f"Экономия vs EDD: {result.improvement_vs_edd_pct:+.2f}%",
         ),
         (
-            "Штраф за опоздания (₽)",
+            "Штраф за опоздания",
             k.tardiness_cost,
             f"Опоздание суммарно: {k.total_tardiness_min} мин",
         ),
         (
-            "Затраты на переналадки/мойки (₽)",
+            "Затраты на переналадки/мойки",
             k.setup_cost,
             f"Время переналадок: {k.total_setup_min} мин",
         ),
-        (
-            "Операционная работа линий (₽)",
-            k.run_cost,
-            f"Чистое время работы: {k.total_proc_min} мин",
-        ),
-        ("Сверхурочные (₽)", k.overtime_cost, ""),
+        ("Операционная работа линий", k.run_cost, f"Чистое время работы: {k.total_proc_min} мин"),
+        ("Сверхурочные", k.overtime_cost, ""),
         ("Горизонт плана / Makespan (мин)", k.makespan_min, f"{k.makespan_min / 60.0:.2f} ч"),
         ("Выполнение в срок / OTIF (%)", k.on_time_pct, f"Опоздавших заказов: {k.late_jobs_count}"),
         ("Средняя загрузка линий (%)", k.utilization_pct, ""),
@@ -538,50 +806,56 @@ def export_schedule_report_xlsx(result: OptimizationResult) -> bytes:
 
     # Лист 2: Детальный график производства
     ws_sched = wb.create_sheet("План_Производства")
-    _style_sheet_header(
-        ws_sched,
+    headers = [
+        "Линия",
+        "№ в очереди",
+        "Код заказа",
+        "Продукт / SKU",
+        "Семейство",
+        "Объём",
+        "Предшественники",
+        "Предыдущее семейство",
+        "Старт переналадки (мин)",
+        "Переналадка (мин)",
+        "Стоимость переналадки",
+        "Старт (мин)",
+        "Окончание (мин)",
+    ]
+    if anchor is not None:
+        headers.extend(["Дата старта", "Дата окончания"])
+    headers.extend(
         [
-            "Линия",
-            "№ в очереди",
-            "Код заказа",
-            "Продукт / SKU",
-            "Семейство",
-            "Объём",
-            "Предыдущее семейство",
-            "Старт переналадки (мин)",
-            "Переналадка (мин)",
-            "Стоимость переналадки (₽)",
-            "Старт производства (мин)",
-            "Окончание (мин)",
             "Длительность (мин)",
             "Дедлайн (мин)",
             "Опоздание (мин)",
-            "Штраф опоздания (₽)",
+            "Штраф опоздания",
             "Риск нейросети",
-        ],
+        ]
     )
+    _style_sheet_header(ws_sched, headers)
+
     for op in sorted(result.operations, key=lambda o: (o.machine_id, o.position)):
-        ws_sched.append(
-            [
-                op.machine_id,
-                op.position + 1,
-                op.job_id,
-                op.sku,
-                op.family,
-                op.quantity,
-                op.prev_family,
-                op.setup_start_min,
-                op.setup_min,
-                op.setup_cost,
-                op.start_min,
-                op.end_min,
-                op.duration_min,
-                op.due_min,
-                op.tardiness_min,
-                op.tardiness_cost,
-                op.neural_risk,
-            ]
+        row_vals: list[Any] = [
+            op.machine_id,
+            op.position + 1,
+            op.job_id,
+            op.sku,
+            op.family,
+            op.quantity,
+            ",".join(op.predecessor_ids),
+            op.prev_family,
+            op.setup_start_min,
+            op.setup_min,
+            op.setup_cost,
+            op.start_min,
+            op.end_min,
+        ]
+        if anchor is not None:
+            row_vals.extend([_fmt_dt(op.start_min), _fmt_dt(op.end_min)])
+        row_vals.extend(
+            [op.duration_min, op.due_min, op.tardiness_min, op.tardiness_cost, op.neural_risk]
         )
+        ws_sched.append(row_vals)
     _autofit_columns(ws_sched)
 
     # Лист 3: Загрузка линий
@@ -597,10 +871,10 @@ def export_schedule_report_xlsx(result: OptimizationResult) -> bytes:
             "Простой (мин)",
             "Финиш (мин)",
             "Загрузка %",
-            "Работа (₽)",
-            "Переналадки (₽)",
-            "Сверхурочные (₽)",
-            "Опоздания (₽)",
+            "Работа",
+            "Переналадки",
+            "Сверхурочные",
+            "Опоздания",
         ],
     )
     for ms in result.machine_summaries:
@@ -628,9 +902,9 @@ def export_schedule_report_xlsx(result: OptimizationResult) -> bytes:
         ws_audit,
         [
             "Метод",
-            "Итого издержки (₽)",
-            "Опоздания (₽)",
-            "Переналадки (₽)",
+            "Итого издержки",
+            "Опоздания",
+            "Переналадки",
             "Makespan (мин)",
             "Опоздавших",
             "В срок %",
@@ -655,3 +929,7 @@ def export_schedule_report_xlsx(result: OptimizationResult) -> bytes:
     buf = io.BytesIO()
     wb.save(buf)
     return buf.getvalue()
+
+
+def _unused_utc_ref() -> datetime:
+    return datetime.now(UTC)

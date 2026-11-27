@@ -14,7 +14,6 @@ from app.api.routes import router
 from app.config import Settings, get_settings
 from app.domain.errors import OptiForgeError
 from app.engine.neural import NeuroSchedulePolicy
-from app.io.presets import list_presets
 from app.storage.repository import OptiForgeRepository
 
 
@@ -26,7 +25,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         repo = OptiForgeRepository(cfg.db_path)
-        repo.seed_presets(list_presets())
         policy = NeuroSchedulePolicy.load_or_create(cfg.neural_weights_path)
         job_manager = OptimizationJobManager(repo, policy)
 

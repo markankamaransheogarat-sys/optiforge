@@ -129,3 +129,48 @@ def test_material_balance_accounts_for_replenishment() -> None:
     sol_short = evaluate_solution(prob_short, [[0, 1]])
     assert sol_short.material_shortage_units == pytest.approx(12.0)
     assert sol_short.stockout_penalty > 0.0
+
+
+def test_precedence_dag_enforced_and_cycles_rejected() -> None:
+    # Stage 1 -> Stage 2 across 2 machines
+    ds = ProblemDataset(
+        name="dag",
+        machines=[
+            MachineSpec(id="MIX", name="Mixer"),
+            MachineSpec(id="PACK", name="Packer"),
+        ],
+        jobs=[
+            JobSpec(
+                id="STAGE-1",
+                sku="Mix",
+                base_duration_min=50.0,
+                due_min=100.0,
+                allowed_machines=["MIX"],
+            ),
+            JobSpec(
+                id="STAGE-2",
+                sku="Pack",
+                base_duration_min=30.0,
+                due_min=120.0,
+                allowed_machines=["PACK"],
+                predecessor_ids=["STAGE-1"],
+            ),
+        ],
+    )
+    prob = compile_problem(ds)
+    assert prob.has_precedence is True
+    _, _, ops = build_detailed_schedule(prob, [[0], [1]])
+    by_id = {op.job_id: op for op in ops}
+    assert by_id["STAGE-2"].start_min >= by_id["STAGE-1"].end_min
+
+    # Circular dependency rejected
+    cyc = ds.model_copy(
+        update={
+            "jobs": [
+                ds.jobs[0].model_copy(update={"predecessor_ids": ["STAGE-2"]}),
+                ds.jobs[1],
+            ]
+        }
+    )
+    with pytest.raises(DatasetValidationError, match="Circular"):
+        compile_problem(cyc)

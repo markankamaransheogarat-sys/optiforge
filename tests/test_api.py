@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 from fastapi.testclient import TestClient
@@ -22,29 +23,59 @@ def _make_client(tmp_path: Path) -> TestClient:
 
 def test_full_api_workflow(tmp_path: Path) -> None:
     with _make_client(tmp_path) as client:
-        # 1. Health & presets
+        # 1. Clean initial workspace + templates available separately
         r = client.get("/api/health")
         assert r.status_code == 200
         assert r.json()["status"] == "ok"
+        assert client.get("/api/datasets").json() == []
 
-        ds_list = client.get("/api/datasets").json()
-        assert len(ds_list) >= 3
+        templates = client.get("/api/templates").json()
+        assert len(templates) >= 3
+        blank = client.get("/api/templates/blank.xlsx")
+        assert blank.status_code == 200
+        assert blank.content[:2] == b"PK"
 
-        # 2. Upload CSV
+        # 2. Inspect + Commit mapped CSV upload with real dates and precedence
         csv_bytes = (
-            b"id,sku,family,base_duration_min,due_min,priority_weight\n"
-            b"T1,SKU-1,FAM_A,40,120,250\n"
-            b"T2,SKU-2,FAM_B,50,140,180\n"
-            b"T3,SKU-3,FAM_A,30,100,300\n"
+            b"OrderID,Product,Group,Minutes,StartAt,DueAt,PrevOrder\n"
+            b"T1,Mix,A,40,01.12.2026 08:00,01.12.2026 10:00,\n"
+            b"T2,Fill,B,50,01.12.2026 08:00,01.12.2026 11:00,T1\n"
+            b"T3,Pack,A,30,01.12.2026 08:00,01.12.2026 10:30,\n"
         )
+        insp = client.post(
+            "/api/import/inspect",
+            files={"file": ("factory.csv", csv_bytes, "text/csv")},
+        )
+        assert insp.status_code == 200
+        insp_data = insp.json()
+        sheet = insp_data["sheet_names"][0]
+
+        spec = {
+            "dataset_name": "Завод Тест",
+            "jobs_sheet": sheet,
+            "jobs_mapping": {
+                "OrderID": "id",
+                "Product": "sku",
+                "Group": "family",
+                "Minutes": "base_duration_min",
+                "StartAt": "release_min",
+                "DueAt": "due_min",
+                "PrevOrder": "predecessor_ids",
+            },
+            "explicit_machine_ids": ["Л1", "Л2"],
+            "default_setup_min": 0.0,
+            "makespan_per_hour": 0.0,
+        }
         up = client.post(
-            "/api/datasets/upload",
-            files={"file": ("test_orders.csv", csv_bytes, "text/csv")},
+            "/api/import/commit",
+            files={"file": ("factory.csv", csv_bytes, "text/csv")},
+            data={"spec_json": json.dumps(spec)},
         )
         assert up.status_code == 200
         ds_id = up.json()["id"]
+        assert up.json()["schedule_start_iso"] == "2026-12-01T08:00:00"
 
-        # 3. Sync optimize
+        # 3. Sync optimize (including precedence DAG)
         opt = client.post(
             "/api/optimize",
             json={
@@ -59,6 +90,8 @@ def test_full_api_workflow(tmp_path: Path) -> None:
         res = opt.json()
         assert res["validation"]["is_valid"] is True
         assert len(res["operations"]) == 3
+        ops_by_id = {o["job_id"]: o for o in res["operations"]}
+        assert ops_by_id["T2"]["start_min"] >= ops_by_id["T1"]["end_min"]
         run_id = res["run_id"]
 
         # 4. Export XLSX report
@@ -77,12 +110,11 @@ def test_full_api_workflow(tmp_path: Path) -> None:
             },
         )
         assert async_start.status_code == 200
-        stream_url = async_start.json()["stream_url"]
-        sse_res = client.get(stream_url)
+        sse_res = client.get(async_start.json()["stream_url"])
         assert sse_res.status_code == 200
         assert "event: completed" in sse_res.text
 
-        # 6. Neural train & benchmark
+        # 6. Neural train & 7-method benchmark
         tr = client.post(
             "/api/neural/train",
             json={"num_instances": 4, "epochs": 15, "include_stored_datasets": True},
@@ -92,9 +124,9 @@ def test_full_api_workflow(tmp_path: Path) -> None:
 
         bench = client.post(f"/api/benchmark/{ds_id}?time_limit_sec=0.3")
         assert bench.status_code == 200
-        assert len(bench.json()["results"]) == 6
+        assert len(bench.json()["results"]) == 7
 
-        # 7. Paste tab-delimited Excel rows in Russian + 150-order FMCG stress optimize
+        # 7. Paste tab-delimited Excel rows + explicit load of 150-order template
         pasted = client.post(
             "/api/datasets/paste",
             json={
@@ -109,6 +141,8 @@ def test_full_api_workflow(tmp_path: Path) -> None:
         assert pasted.status_code == 200
         assert len(pasted.json()["jobs"]) == 2
 
+        loaded_tmpl = client.post("/api/templates/preset-fmcg-bottling/load")
+        assert loaded_tmpl.status_code == 200
         fmcg_opt = client.post(
             "/api/optimize",
             json={
