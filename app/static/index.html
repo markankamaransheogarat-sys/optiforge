@@ -105,6 +105,9 @@
             </div>
           </div>
 
+          <button class="menu-trigger" data-jump="cockpit">
+            ★ Кабинет директора
+          </button>
           <button class="menu-trigger" data-jump="dimensions">Измерения</button>
           <button class="menu-trigger" data-jump="multicube">Мультикуб</button>
           <button class="menu-trigger" data-jump="gantt">Визуализация</button>
@@ -215,6 +218,158 @@
 
     <!-- Основная рабочая область (меняется по нижним вкладкам рабочей книги) -->
     <main class="workspace">
+      <!-- ЛИСТ 0: КАБИНЕТ ДИРЕКТОРА (СВОДКА ПО ВСЕМ ОТРАСЛЯМ И ИИ-КОПИЛОТ) -->
+      <section id="sheet-cockpit" class="sheet-panel">
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2>Кабинет руководителя (Единый контур управления EPM/IBP)</h2>
+              <p class="card-sub" id="cockpit-subtitle">
+                Сводный контроль здоровья бизнеса по всем направлениям:
+                производство, склад, FP&amp;A, парк вагонов, HR, продажи и
+                финансы.
+              </p>
+            </div>
+            <div
+              style="
+                display: flex;
+                gap: 8px;
+                flex-wrap: wrap;
+                align-items: center;
+              "
+            >
+              <span id="cockpit-health-badge" class="tag tag-neutral mono"
+                >Проверка...</span
+              >
+              <span id="cockpit-gain-badge" class="tag tag-ok mono">—</span>
+              <button id="btn-cockpit-refresh" class="btn btn-outline small">
+                Обновить сводку
+              </button>
+              <button id="btn-toggle-llm-cfg" class="btn btn-charcoal small">
+                ⚙ Настройки LLM / Ollama
+              </button>
+            </div>
+          </div>
+
+          <div id="llm-cfg-panel" class="llm-settings-grid hidden">
+            <label
+              style="
+                display: flex;
+                align-items: center;
+                gap: 6px;
+                font-weight: 600;
+              "
+            >
+              <input id="llm-enabled" type="checkbox" />
+              Внешний LLM
+            </label>
+            <div class="ctrl-grp">
+              <label for="llm-base-url">OpenAI / Ollama Endpoint</label>
+              <input
+                id="llm-base-url"
+                class="ctrl-input small"
+                type="text"
+                placeholder="http://127.0.0.1:11434/v1"
+              />
+            </div>
+            <div class="ctrl-grp">
+              <label for="llm-model">Модель</label>
+              <input
+                id="llm-model"
+                class="ctrl-input small"
+                type="text"
+                placeholder="qwen2.5:14b / gpt-4o-mini"
+              />
+            </div>
+            <div class="ctrl-grp">
+              <label for="llm-api-key">API Key (локально в браузере)</label>
+              <input
+                id="llm-api-key"
+                class="ctrl-input small"
+                type="password"
+                placeholder="sk-... (пусто для Ollama)"
+              />
+            </div>
+          </div>
+
+          <div id="cockpit-signals" class="signal-grid"></div>
+        </div>
+
+        <div class="two-col">
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h3>ИИ-Ассистент и Сборка новой задачи из текста</h3>
+                <p class="card-sub">
+                  Гибридный анализатор: локальный математический интерпретатор
+                  (0 ключей) или подключенный LLM
+                </p>
+              </div>
+            </div>
+            <div style="display: flex; gap: 8px; margin-bottom: 10px">
+              <input
+                id="ai-prompt-input"
+                class="ctrl-input"
+                style="flex: 1"
+                type="text"
+                placeholder="Опишите задачу: напр. «Распределить 140 вагонов по 3 маршрутам при лимите депо 100» или «Закрыть кассовый разрыв М1-М3»"
+              />
+              <button id="btn-ai-build-model" class="btn btn-primary small">
+                Собрать модель
+              </button>
+            </div>
+            <div
+              id="cockpit-brief"
+              class="ai-brief-box"
+              style="margin-bottom: 10px"
+            ></div>
+            <div id="cockpit-memo-box" class="ai-brief-box hidden"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h3>Топ узких горлышек (ROI) и Сохранённые модели</h3>
+                <p class="card-sub">
+                  Ограничения с наибольшей маржинальной ценой (Shadow Price) и
+                  ваши кейсы в БД
+                </p>
+              </div>
+            </div>
+            <div
+              class="table-wrap"
+              style="max-height: 170px; margin-bottom: 10px"
+            >
+              <table class="grid-table">
+                <thead>
+                  <tr>
+                    <th>Контур</th>
+                    <th>Ограничение</th>
+                    <th>Загрузка</th>
+                    <th>Эффект +1 ед.</th>
+                  </tr>
+                </thead>
+                <tbody id="cockpit-bottlenecks-tbody"></tbody>
+              </table>
+            </div>
+            <div class="table-wrap" style="max-height: 185px">
+              <table class="grid-table">
+                <thead>
+                  <tr>
+                    <th>Модель в БД</th>
+                    <th>Отрасль</th>
+                    <th>Версия</th>
+                    <th>Итог</th>
+                    <th></th>
+                  </tr>
+                </thead>
+                <tbody id="cockpit-models-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+
       <!-- ЛИСТ 1: ГЛАВНАЯ И БЛОК-СХЕМА -->
       <section id="sheet-home" class="sheet-panel active">
         <section class="kpi-strip">
@@ -910,7 +1065,7 @@
             <div
               style="
                 display: flex;
-                gap: 8px;
+                gap: 6px;
                 flex-wrap: wrap;
                 align-items: center;
               "
@@ -922,13 +1077,29 @@
               <button id="btn-univ-new" class="btn btn-outline small">
                 Пустая модель
               </button>
+              <button id="btn-univ-save" class="btn btn-charcoal small">
+                💾 Сохранить в БД
+              </button>
+              <button id="btn-univ-exp-xlsx" class="btn btn-outline small">
+                ⬇ .XLSX
+              </button>
+              <label class="btn btn-outline small" style="cursor: pointer">
+                ⬆ .XLSX
+                <input id="univ-imp-xlsx" type="file" accept=".xlsx" hidden />
+              </label>
               <button id="btn-univ-solve" class="btn btn-primary">
                 Найти оптимум (HiGHS)
               </button>
             </div>
           </div>
 
-          <div class="mapper-grid-3" style="margin-bottom: 12px">
+          <div
+            class="mapper-grid-3"
+            style="
+              margin-bottom: 12px;
+              grid-template-columns: 1.5fr 1fr 0.8fr 0.9fr 1.4fr;
+            "
+          >
             <div class="ctrl-grp">
               <label for="univ-name">Название задачи</label>
               <input
@@ -939,14 +1110,34 @@
               />
             </div>
             <div class="ctrl-grp">
+              <label for="univ-domain">Отрасль</label>
+              <select id="univ-domain" class="ctrl-select small">
+                <option value="fpa">FP&amp;A / Бюджет и Кэш</option>
+                <option value="rail_fleet">ЖД и Грузовые вагоны</option>
+                <option value="hr_wfm">Персонал и Смены (HR)</option>
+                <option value="sales_sop">Продажи и S&amp;OP</option>
+                <option value="banking">Финансы / Банк</option>
+                <option value="logistics">Агрологистика / Склад</option>
+                <option value="production">Производство</option>
+                <option value="general" selected>Универсальная</option>
+              </select>
+            </div>
+            <div class="ctrl-grp">
+              <label for="univ-version">Сценарий</label>
+              <select id="univ-version" class="ctrl-select small">
+                <option value="План" selected>План</option>
+                <option value="Факт">Факт</option>
+                <option value="Стресс">Стресс</option>
+                <option value="Оптимизм">Оптимизм</option>
+              </select>
+            </div>
+            <div class="ctrl-grp">
               <label for="univ-sense">Направление цели</label>
               <select id="univ-sense" class="ctrl-select small">
                 <option value="maximize" selected>
-                  MAXIMIZE (Максимизировать прибыль / выпуск / доход)
+                  MAXIMIZE (Прибыль / Выпуск)
                 </option>
-                <option value="minimize">
-                  MINIMIZE (Минимизировать затраты / риск / издержки)
-                </option>
+                <option value="minimize">MINIMIZE (Затраты / Риск)</option>
               </select>
             </div>
             <div class="ctrl-grp">
@@ -1016,7 +1207,15 @@
               <h3>Оптимальное решение и анализ узких мест (Shadow Prices)</h3>
               <p class="card-sub" id="univ-res-sub">—</p>
             </div>
+            <button id="btn-univ-copilot" class="btn btn-charcoal small">
+              ИИ-разбор для директора
+            </button>
           </div>
+          <div
+            id="univ-copilot-memo"
+            class="ai-brief-box hidden"
+            style="margin-bottom: 12px"
+          ></div>
           <div
             id="univ-insights"
             style="
@@ -1057,12 +1256,34 @@
               </table>
             </div>
           </div>
+          <div id="univ-scenarios-wrap" class="hidden" style="margin-top: 12px">
+            <strong style="display: block; margin-bottom: 6px"
+              >Сравнение сохранённых сценариев модели (Факт / План /
+              Стресс)</strong
+            >
+            <div class="table-wrap" style="max-height: 180px">
+              <table class="grid-table">
+                <thead>
+                  <tr>
+                    <th>Сценарий</th>
+                    <th>Статус</th>
+                    <th>Движок</th>
+                    <th>Значение цели</th>
+                    <th>Время</th>
+                    <th>Дата расчёта</th>
+                  </tr>
+                </thead>
+                <tbody id="univ-scenarios-tbody"></tbody>
+              </table>
+            </div>
+          </div>
         </div>
       </section>
     </main>
 
     <!-- Нижняя панель листов рабочей книги (как в Optimacros / Excel) -->
     <footer class="workbook-tabs">
+      <button class="wb-tab" data-sheet="cockpit">★ Кабинет директора</button>
       <button class="wb-tab active" data-sheet="home">
         Главная и Блок-схема
       </button>

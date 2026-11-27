@@ -1,4 +1,4 @@
-"""Typed Pydantic v2 models for the Universal Business Mix / Resource Constructor."""
+"""Typed Pydantic v2 models for the Universal Multi-Domain Constructor & Executive Cockpit."""
 
 from __future__ import annotations
 
@@ -11,8 +11,9 @@ class DecisionVariable(BaseModel):
     """Any quantitative or binary business decision variable."""
 
     id: str = Field(..., min_length=1, max_length=64)
-    name: str = Field(..., min_length=1, max_length=140)
+    name: str = Field(..., min_length=1, max_length=160)
     var_type: Literal["continuous", "integer", "binary"] = "continuous"
+    unit: str = Field(default="ед.", max_length=32)
     lower_bound: float = Field(default=0.0)
     upper_bound: float = Field(default=1e9)
     obj_coeff: float = Field(default=0.0)
@@ -29,21 +30,36 @@ class DecisionVariable(BaseModel):
 
 
 class BusinessConstraint(BaseModel):
-    """Linear business rule / resource limit / regulatory ratio."""
+    """Linear business rule / resource limit / regulatory ratio / flow conservation."""
 
     id: str = Field(..., min_length=1, max_length=64)
-    name: str = Field(..., min_length=1, max_length=140)
+    name: str = Field(..., min_length=1, max_length=160)
     operator: Literal["<=", ">=", "=="] = "<="
     rhs: float
+    unit: str = Field(default="", max_length=32)
     coefficients: dict[str, float] = Field(default_factory=dict)
 
 
+DomainCategory = Literal[
+    "fpa",
+    "rail_fleet",
+    "hr_wfm",
+    "sales_sop",
+    "banking",
+    "logistics",
+    "production",
+    "general",
+]
+
+
 class UniversalModel(BaseModel):
-    """Complete arbitrary business / banking / logistics optimization problem."""
+    """Complete arbitrary multi-domain business / FP&A / fleet / HR optimization problem."""
 
     id: str | None = None
+    domain_category: DomainCategory = "general"
+    version_tag: str = Field(default="План", max_length=40)
     name: str = Field(default="Универсальная бизнес-модель", min_length=1, max_length=160)
-    description: str = Field(default="", max_length=500)
+    description: str = Field(default="", max_length=600)
     sense: Literal["maximize", "minimize"] = "maximize"
     variables: list[DecisionVariable] = Field(..., min_length=1)
     constraints: list[BusinessConstraint] = Field(default_factory=list)
@@ -55,6 +71,7 @@ class UniversalVariableResult(BaseModel):
     id: str
     name: str
     var_type: str
+    unit: str = ""
     value: float
     lower_bound: float
     upper_bound: float
@@ -80,7 +97,10 @@ class UniversalConstraintResult(BaseModel):
 class UniversalSolveResult(BaseModel):
     """Full mathematical & business insight output from the Universal Solver."""
 
+    model_id: str | None = None
     model_name: str
+    domain_category: str = "general"
+    version_tag: str = "План"
     status: Literal["OPTIMAL", "FEASIBLE", "INFEASIBLE", "ERROR"]
     solver_engine: str
     sense: str
@@ -89,3 +109,107 @@ class UniversalSolveResult(BaseModel):
     variables: list[UniversalVariableResult]
     constraints: list[UniversalConstraintResult]
     bottleneck_insights: list[str]
+    solved_at: str | None = None
+
+
+class UniversalModelSummary(BaseModel):
+    """Compact saved model metadata for the Executive Cockpit and Model Selector."""
+
+    id: str
+    domain_category: str
+    version_tag: str
+    name: str
+    description: str
+    sense: str
+    variables_count: int
+    constraints_count: int
+    last_status: str | None = None
+    last_objective: float | None = None
+    last_engine: str | None = None
+    updated_at: str
+
+
+class UniversalScenarioRecord(BaseModel):
+    """Versioned scenario run snapshot for Fact vs Plan vs Stress comparisons."""
+
+    scenario_id: str
+    model_id: str
+    version_tag: str
+    status: str
+    solver_engine: str
+    objective_value: float
+    runtime_sec: float
+    created_at: str
+
+
+class LLMConfig(BaseModel):
+    """Optional OpenAI-compatible or local Ollama endpoint settings."""
+
+    enabled: bool = False
+    base_url: str = Field(default="http://127.0.0.1:11434/v1", max_length=300)
+    api_key: str = Field(default="", max_length=300)
+    model_name: str = Field(default="qwen2.5:14b", max_length=120)
+
+
+class ExecutiveSignal(BaseModel):
+    """Traffic-light KPI health tile for the Director Cockpit."""
+
+    domain: str
+    title: str
+    status: Literal["OK", "WARN", "CRIT", "IDLE"]
+    primary_metric: str
+    subtext: str
+    recommended_action: str
+    model_id: str | None = None
+
+
+class ExecutiveBottleneck(BaseModel):
+    """Ranked high-ROI bottleneck across operations and saved universal models."""
+
+    source: str
+    constraint_name: str
+    utilization_pct: float
+    shadow_price: float | None = None
+    action_hint: str
+
+
+class ExecutiveCockpitResponse(BaseModel):
+    """Unified C-level dashboard payload aggregating APS, Inventory, and Universal Models."""
+
+    generated_at: str
+    overall_health: Literal["OK", "WARN", "CRIT"]
+    active_models_count: int
+    aps_runs_count: int
+    total_estimated_gain_label: str
+    signals: list[ExecutiveSignal]
+    top_bottlenecks: list[ExecutiveBottleneck]
+    saved_models: list[UniversalModelSummary]
+    ai_executive_brief: list[str]
+
+
+class CopilotBuildRequest(BaseModel):
+    """Request to build a UniversalModel from natural language problem description."""
+
+    prompt: str = Field(..., min_length=5, max_length=4000)
+    domain_category: DomainCategory = "general"
+    llm_config: LLMConfig | None = None
+
+
+class CopilotAnalyzeRequest(BaseModel):
+    """Request for hybrid C-level analysis of a solved universal model or APS run."""
+
+    model_id: str | None = None
+    dataset_id: str | None = None
+    solve_result: UniversalSolveResult | None = None
+    llm_config: LLMConfig | None = None
+
+
+class CopilotMemoResponse(BaseModel):
+    """Structured executive memo generated by Autonomous ML/Dual Engine or External LLM."""
+
+    mode: Literal["autonomous_hybrid", "external_llm"]
+    headline: str
+    key_findings: list[str]
+    action_plan: list[str]
+    risk_alerts: list[str]
+    narrative: str

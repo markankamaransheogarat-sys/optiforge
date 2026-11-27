@@ -282,14 +282,15 @@ def test_universal_api_endpoints_and_audit_log() -> None:
             r_tpl = client.get("/api/universal/templates")
             assert r_tpl.status_code == 200
             templates = r_tpl.json()
-            assert len(templates) >= 2
+            assert len(templates) >= 6
+            bank_tpl = next(t for t in templates if t["domain_category"] == "banking")
 
-            r_solve = client.post("/api/universal/solve", json=templates[0])
+            r_solve = client.post("/api/universal/solve", json=bank_tpl)
             assert r_solve.status_code == 200
             payload = r_solve.json()
             assert payload["status"] == "OPTIMAL"
             assert payload["solver_engine"] == "HiGHS-LP"
-            assert len(payload["variables"]) == len(templates[0]["variables"])
+            assert len(payload["variables"]) == len(bank_tpl["variables"])
 
             # Verify audit log captured the universal solver run
             r_logs = client.get("/api/scripts/logs")

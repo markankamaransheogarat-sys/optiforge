@@ -12,6 +12,12 @@ from pathlib import Path
 
 from app.domain.errors import ResourceNotFoundError
 from app.domain.models import DatasetSummary, OptimizationResult, ProblemDataset
+from app.universal.models import (
+    UniversalModel,
+    UniversalModelSummary,
+    UniversalScenarioRecord,
+    UniversalSolveResult,
+)
 
 
 class OptiForgeRepository:
@@ -91,6 +97,34 @@ class OptiForgeRepository:
 
                 CREATE INDEX IF NOT EXISTS idx_script_logs_created
                 ON script_logs(created_at DESC);
+
+                CREATE TABLE IF NOT EXISTS universal_models (
+                    id TEXT PRIMARY KEY,
+                    domain_category TEXT NOT NULL DEFAULT 'general',
+                    version_tag TEXT NOT NULL DEFAULT 'План',
+                    name TEXT NOT NULL,
+                    description TEXT NOT NULL DEFAULT '',
+                    payload_json TEXT NOT NULL,
+                    last_result_json TEXT,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS universal_scenarios (
+                    scenario_id TEXT PRIMARY KEY,
+                    model_id TEXT NOT NULL,
+                    version_tag TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    solver_engine TEXT NOT NULL,
+                    objective_value REAL NOT NULL,
+                    runtime_sec REAL NOT NULL,
+                    result_json TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    FOREIGN KEY (model_id) REFERENCES universal_models(id) ON DELETE CASCADE
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_univ_scenarios_model
+                ON universal_scenarios(model_id, created_at DESC);
                 """
             )
 
@@ -335,3 +369,179 @@ class OptiForgeRepository:
                 (log_id,),
             ).fetchall()
         return [dict(r) for r in rows]
+
+    # ---------- Universal Models & Scenarios ----------
+
+    def save_universal_model(
+        self,
+        model: UniversalModel,
+        last_result: UniversalSolveResult | None = None,
+    ) -> UniversalModel:
+        """Create or update a Universal Business Model in SQLite."""
+        now = datetime.now(UTC).isoformat()
+        model_id = model.id or f"univ-{uuid.uuid4().hex[:10]}"
+        saved = model.model_copy(update={"id": model_id})
+        payload_json = saved.model_dump_json()
+        res_json = last_result.model_dump_json() if last_result is not None else None
+
+        with self._conn() as conn:
+            existing = conn.execute(
+                "SELECT created_at, last_result_json FROM universal_models WHERE id = ?",
+                (model_id,),
+            ).fetchone()
+            created_at = existing["created_at"] if existing else now
+            if res_json is None and existing is not None:
+                res_json = existing["last_result_json"]
+
+            conn.execute(
+                """
+                INSERT INTO universal_models
+                (id, domain_category, version_tag, name, description,
+                 payload_json, last_result_json, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    domain_category=excluded.domain_category,
+                    version_tag=excluded.version_tag,
+                    name=excluded.name,
+                    description=excluded.description,
+                    payload_json=excluded.payload_json,
+                    last_result_json=COALESCE(excluded.last_result_json, universal_models.last_result_json),
+                    updated_at=excluded.updated_at
+                """,
+                (
+                    model_id,
+                    saved.domain_category,
+                    saved.version_tag,
+                    saved.name,
+                    saved.description,
+                    payload_json,
+                    res_json,
+                    created_at,
+                    now,
+                ),
+            )
+        return saved
+
+    def get_universal_model(
+        self, model_id: str
+    ) -> tuple[UniversalModel, UniversalSolveResult | None]:
+        """Fetch saved universal model and its latest solve result."""
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT payload_json, last_result_json FROM universal_models WHERE id = ?",
+                (model_id,),
+            ).fetchone()
+        if row is None:
+            raise ResourceNotFoundError(f"Универсальная модель '{model_id}' не найдена")
+        model = UniversalModel.model_validate_json(row["payload_json"])
+        last_res = (
+            UniversalSolveResult.model_validate_json(row["last_result_json"])
+            if row["last_result_json"]
+            else None
+        )
+        return model, last_res
+
+    def list_universal_models(self) -> list[UniversalModelSummary]:
+        """List all persisted universal models ordered by most recently updated."""
+        with self._conn() as conn:
+            rows = conn.execute(
+                """
+                SELECT id, domain_category, version_tag, name, description,
+                       payload_json, last_result_json, updated_at
+                FROM universal_models
+                ORDER BY updated_at DESC
+                """
+            ).fetchall()
+        summaries: list[UniversalModelSummary] = []
+        for row in rows:
+            m = UniversalModel.model_validate_json(row["payload_json"])
+            last_res = (
+                UniversalSolveResult.model_validate_json(row["last_result_json"])
+                if row["last_result_json"]
+                else None
+            )
+            summaries.append(
+                UniversalModelSummary(
+                    id=row["id"],
+                    domain_category=row["domain_category"],
+                    version_tag=row["version_tag"],
+                    name=row["name"],
+                    description=row["description"],
+                    sense=m.sense,
+                    variables_count=len(m.variables),
+                    constraints_count=len(m.constraints),
+                    last_status=last_res.status if last_res else None,
+                    last_objective=last_res.objective_value if last_res else None,
+                    last_engine=last_res.solver_engine if last_res else None,
+                    updated_at=row["updated_at"],
+                )
+            )
+        return summaries
+
+    def delete_universal_model(self, model_id: str) -> None:
+        """Delete a persisted universal model and its scenario history."""
+        with self._conn() as conn:
+            cur = conn.execute("DELETE FROM universal_models WHERE id = ?", (model_id,))
+            if cur.rowcount == 0:
+                raise ResourceNotFoundError(f"Универсальная модель '{model_id}' не найдена")
+
+    def save_universal_scenario(
+        self,
+        model_id: str,
+        result: UniversalSolveResult,
+    ) -> UniversalScenarioRecord:
+        """Record a versioned scenario run snapshot and update model's last result."""
+        scenario_id = f"scn-{uuid.uuid4().hex[:10]}"
+        now = datetime.now(UTC).isoformat()
+        with self._conn() as conn:
+            conn.execute(
+                """
+                INSERT INTO universal_scenarios
+                (scenario_id, model_id, version_tag, status, solver_engine,
+                 objective_value, runtime_sec, result_json, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    scenario_id,
+                    model_id,
+                    result.version_tag,
+                    result.status,
+                    result.solver_engine,
+                    float(result.objective_value),
+                    float(result.runtime_sec),
+                    result.model_dump_json(),
+                    now,
+                ),
+            )
+            conn.execute(
+                "UPDATE universal_models SET last_result_json = ?, updated_at = ? WHERE id = ?",
+                (result.model_dump_json(), now, model_id),
+            )
+        return UniversalScenarioRecord(
+            scenario_id=scenario_id,
+            model_id=model_id,
+            version_tag=result.version_tag,
+            status=result.status,
+            solver_engine=result.solver_engine,
+            objective_value=float(result.objective_value),
+            runtime_sec=float(result.runtime_sec),
+            created_at=now,
+        )
+
+    def list_universal_scenarios(
+        self, model_id: str, limit: int = 20
+    ) -> list[UniversalScenarioRecord]:
+        """Return historical scenario runs for a saved universal model."""
+        with self._conn() as conn:
+            rows = conn.execute(
+                """
+                SELECT scenario_id, model_id, version_tag, status, solver_engine,
+                       objective_value, runtime_sec, created_at
+                FROM universal_scenarios
+                WHERE model_id = ?
+                ORDER BY created_at DESC
+                LIMIT ?
+                """,
+                (model_id, limit),
+            ).fetchall()
+        return [UniversalScenarioRecord(**dict(r)) for r in rows]

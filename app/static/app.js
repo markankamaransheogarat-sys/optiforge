@@ -59,7 +59,11 @@ const state = {
   datasets: [],
   templates: [],
   universalTemplates: [],
+  universalLastResult: null,
   universalModel: {
+    id: null,
+    domain_category: "general",
+    version_tag: "План",
     name: "Новая бизнес-модель",
     sense: "maximize",
     variables: [
@@ -67,6 +71,7 @@ const state = {
         id: "X1",
         name: "Продукт / Направление 1",
         var_type: "continuous",
+        unit: "ед.",
         lower_bound: 0,
         upper_bound: 100,
         obj_coeff: 10,
@@ -137,6 +142,9 @@ function switchSheet(sheetName) {
   if (btn && panel) {
     btn.classList.add("active");
     panel.classList.add("active");
+  }
+  if (sheetName === "cockpit") {
+    loadCockpit();
   }
 }
 
@@ -1907,12 +1915,19 @@ function wireEvents() {
     const found = state.universalTemplates.find((t) => t.id === tid);
     if (!found) return;
     state.universalModel = JSON.parse(JSON.stringify(found));
+    state.universalModel.id = null; // Create editable copy cleanly until saved
+    $("univ-result-card").classList.add("hidden");
+    $("univ-copilot-memo").classList.add("hidden");
+    $("univ-scenarios-wrap").classList.add("hidden");
     renderUniversalEditor();
-    toast(`Загружена модель «${found.name}»`);
+    toast(`Загружен шаблон «${found.name}»`);
   });
 
   $("btn-univ-new").addEventListener("click", () => {
     state.universalModel = {
+      id: null,
+      domain_category: "general",
+      version_tag: "План",
       name: "Пользовательская модель",
       sense: "maximize",
       variables: [
@@ -1920,6 +1935,7 @@ function wireEvents() {
           id: "X1",
           name: "Переменная 1",
           var_type: "continuous",
+          unit: "ед.",
           lower_bound: 0,
           upper_bound: 100,
           obj_coeff: 1,
@@ -1936,7 +1952,10 @@ function wireEvents() {
         },
       ],
     };
+    state.universalLastResult = null;
     $("univ-result-card").classList.add("hidden");
+    $("univ-copilot-memo").classList.add("hidden");
+    $("univ-scenarios-wrap").classList.add("hidden");
     renderUniversalEditor();
   });
 
@@ -1946,6 +1965,7 @@ function wireEvents() {
       id: `X${n}`,
       name: `Переменная ${n}`,
       var_type: "continuous",
+      unit: "ед.",
       lower_bound: 0,
       upper_bound: 100,
       obj_coeff: 1,
@@ -1967,6 +1987,29 @@ function wireEvents() {
   });
 
   $("btn-univ-solve").addEventListener("click", solveUniversal);
+  $("btn-univ-save").addEventListener("click", saveUniversalModel);
+  $("btn-univ-exp-xlsx").addEventListener("click", exportUniversalXlsx);
+  $("univ-imp-xlsx").addEventListener("change", (e) => {
+    const f = e.target.files?.[0];
+    if (f) importUniversalXlsx(f);
+    e.target.value = "";
+  });
+  $("btn-univ-copilot").addEventListener("click", runUniversalCopilot);
+
+  // --- Кабинет Директора и Гибридный ИИ-Копилот ---
+  $("btn-cockpit-refresh").addEventListener("click", loadCockpit);
+  $("btn-toggle-llm-cfg").addEventListener("click", () =>
+    $("llm-cfg-panel").classList.toggle("hidden"),
+  );
+  for (const id of [
+    "llm-enabled",
+    "llm-base-url",
+    "llm-model",
+    "llm-api-key",
+  ]) {
+    $(id).addEventListener("change", persistLlmConfigUI);
+  }
+  $("btn-ai-build-model").addEventListener("click", buildModelWithCopilot);
 }
 
 function formatCoeffString(coeffs) {
@@ -1998,13 +2041,15 @@ async function loadUniversalTemplates() {
 function renderUniversalEditor() {
   const m = state.universalModel;
   $("univ-name").value = m.name;
+  $("univ-domain").value = m.domain_category || "general";
+  $("univ-version").value = m.version_tag || "План";
   $("univ-sense").value = m.sense;
 
   // Variables table
   const vWrap = $("univ-vars-wrap");
   const vTbl = document.createElement("table");
   vTbl.className = "grid-table";
-  vTbl.innerHTML = `<thead><tr><th>ID</th><th>Название</th><th>Тип</th><th>Min</th><th>Max</th><th>Цена/Доход</th><th>Квадр. риск</th><th></th></tr></thead>`;
+  vTbl.innerHTML = `<thead><tr><th>ID</th><th>Название</th><th>Тип</th><th>Ед.</th><th>Min</th><th>Max</th><th>Цена/Доход</th><th>Квадр. риск</th><th></th></tr></thead>`;
   const vTb = document.createElement("tbody");
   m.variables.forEach((v, idx) => {
     const tr = document.createElement("tr");
@@ -2024,7 +2069,7 @@ function renderUniversalEditor() {
       } else {
         const inp = document.createElement("input");
         inp.className = "cell-edit";
-        inp.value = v[key] ?? 0;
+        inp.value = v[key] ?? (kind === "number" ? 0 : "");
         inp.onchange = () =>
           (v[key] =
             kind === "number" ? parseFloat(inp.value) || 0 : inp.value.trim());
@@ -2035,6 +2080,7 @@ function renderUniversalEditor() {
     addCell("id", "text");
     addCell("name", "text");
     addCell("var_type", "type");
+    addCell("unit", "text");
     addCell("lower_bound", "number");
     addCell("upper_bound", "number");
     addCell("obj_coeff", "number");
@@ -2108,9 +2154,59 @@ function renderUniversalEditor() {
   cWrap.appendChild(cTbl);
 }
 
-async function solveUniversal() {
+function syncUniversalModelFromInputs() {
   state.universalModel.name = $("univ-name").value.trim() || "Бизнес-модель";
+  state.universalModel.domain_category = $("univ-domain").value || "general";
+  state.universalModel.version_tag = $("univ-version").value || "План";
   state.universalModel.sense = $("univ-sense").value;
+}
+
+function renderUniversalResult(res) {
+  state.universalLastResult = res;
+  $("univ-status-bar").textContent =
+    `${res.status} • ${res.solver_engine} • Цель=${fmtCost(res.objective_value)} (${res.runtime_sec}с)`;
+  $("univ-result-card").classList.remove("hidden");
+  $("univ-res-sub").textContent =
+    `Решатель: ${res.solver_engine} • Статус: ${res.status} • Значение цели: ${fmtCost(res.objective_value)} • Время: ${res.runtime_sec}с`;
+  $("univ-insights").innerHTML = res.bottleneck_insights
+    .map(
+      (msg) =>
+        `<div class="tag tag-warn" style="padding:6px 10px;white-space:normal;">${msg}</div>`,
+    )
+    .join("");
+
+  const vTb = $("univ-res-vars-tbody");
+  vTb.innerHTML = "";
+  for (const v of res.variables) {
+    const tr = document.createElement("tr");
+    tr.innerHTML = `
+      <td><strong>${v.name}</strong> <span class="muted mono">(${v.id})</span></td>
+      <td class="mono">${v.var_type}</td>
+      <td class="mono"><strong>${v.value}</strong> ${v.unit || ""}</td>
+      <td class="mono">[${v.lower_bound}; ${v.upper_bound}]</td>
+      <td class="mono">${fmtCost(v.contribution)}</td>
+      <td><span class="tag ${v.bound_status === "INTERIOR" ? "tag-ok" : "tag-neutral"}">${v.bound_status}</span></td>
+    `;
+    vTb.appendChild(tr);
+  }
+
+  const cTb = $("univ-res-cons-tbody");
+  cTb.innerHTML = "";
+  for (const c of res.constraints) {
+    const tr = document.createElement("tr");
+    tr.innerHTML = `
+      <td><strong>${c.name}</strong></td>
+      <td class="mono">${c.lhs}</td>
+      <td class="mono">${c.operator} ${c.rhs}</td>
+      <td class="mono">${c.utilization_pct}% ${c.is_binding ? '<span class="tag tag-err">УЗКОЕ МЕСТО</span>' : ""}</td>
+      <td class="mono">${c.shadow_price !== null ? c.shadow_price : "—"}</td>
+    `;
+    cTb.appendChild(tr);
+  }
+}
+
+async function solveUniversal() {
+  syncUniversalModelFromInputs();
   $("univ-status-bar").textContent = "Расчёт оптимума...";
   try {
     const res = await apiFetch("/api/universal/solve", {
@@ -2119,46 +2215,7 @@ async function solveUniversal() {
       body: JSON.stringify(state.universalModel),
     });
     await loadScriptLogs();
-    $("univ-status-bar").textContent =
-      `${res.status} • ${res.solver_engine} • Цель=${fmtCost(res.objective_value)} (${res.runtime_sec}с)`;
-    $("univ-result-card").classList.remove("hidden");
-    $("univ-res-sub").textContent =
-      `Решатель: ${res.solver_engine} • Статус: ${res.status} • Значение цели: ${fmtCost(res.objective_value)} • Время: ${res.runtime_sec}с`;
-    $("univ-insights").innerHTML = res.bottleneck_insights
-      .map(
-        (msg) =>
-          `<div class="tag tag-warn" style="padding:6px 10px;white-space:normal;">${msg}</div>`,
-      )
-      .join("");
-
-    const vTb = $("univ-res-vars-tbody");
-    vTb.innerHTML = "";
-    for (const v of res.variables) {
-      const tr = document.createElement("tr");
-      tr.innerHTML = `
-        <td><strong>${v.name}</strong> <span class="muted mono">(${v.id})</span></td>
-        <td class="mono">${v.var_type}</td>
-        <td class="mono"><strong>${v.value}</strong></td>
-        <td class="mono">[${v.lower_bound}; ${v.upper_bound}]</td>
-        <td class="mono">${fmtCost(v.contribution)}</td>
-        <td><span class="tag ${v.bound_status === "INTERIOR" ? "tag-ok" : "tag-neutral"}">${v.bound_status}</span></td>
-      `;
-      vTb.appendChild(tr);
-    }
-
-    const cTb = $("univ-res-cons-tbody");
-    cTb.innerHTML = "";
-    for (const c of res.constraints) {
-      const tr = document.createElement("tr");
-      tr.innerHTML = `
-        <td><strong>${c.name}</strong></td>
-        <td class="mono">${c.lhs}</td>
-        <td class="mono">${c.operator} ${c.rhs}</td>
-        <td class="mono">${c.utilization_pct}% ${c.is_binding ? '<span class="tag tag-err">УЗКОЕ МЕСТО</span>' : ""}</td>
-        <td class="mono">${c.shadow_price !== null ? c.shadow_price : "—"}</td>
-      `;
-      cTb.appendChild(tr);
-    }
+    renderUniversalResult(res);
     toast(`Оптимум найден: ${fmtCost(res.objective_value)}`);
   } catch (err) {
     $("univ-status-bar").textContent = "Ошибка";
@@ -2166,14 +2223,313 @@ async function solveUniversal() {
   }
 }
 
+async function saveUniversalModel() {
+  syncUniversalModelFromInputs();
+  $("univ-status-bar").textContent = "Сохранение и расчёт сценария...";
+  try {
+    const data = await apiFetch("/api/universal/models?solve_now=true", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(state.universalModel),
+    });
+    state.universalModel = data.model;
+    if (data.result) renderUniversalResult(data.result);
+    await loadUniversalScenarios(data.model.id);
+    await loadScriptLogs();
+    await loadCockpit();
+    toast(`Модель сохранена (${data.model.version_tag})`);
+  } catch (err) {
+    toast(err.message, "err");
+  }
+}
+
+async function loadUniversalScenarios(modelId) {
+  if (!modelId) {
+    $("univ-scenarios-wrap").classList.add("hidden");
+    return;
+  }
+  const list = await apiFetch(
+    `/api/universal/models/${encodeURIComponent(modelId)}/scenarios`,
+  );
+  const wrap = $("univ-scenarios-wrap");
+  const tb = $("univ-scenarios-tbody");
+  tb.innerHTML = "";
+  if (!list.length) {
+    wrap.classList.add("hidden");
+    return;
+  }
+  wrap.classList.remove("hidden");
+  for (const s of list) {
+    const tr = document.createElement("tr");
+    tr.innerHTML = `
+      <td><strong>${s.version_tag}</strong></td>
+      <td><span class="tag ${s.status === "OPTIMAL" ? "tag-ok" : "tag-warn"}">${s.status}</span></td>
+      <td class="mono">${s.solver_engine}</td>
+      <td class="mono"><strong>${fmtCost(s.objective_value)}</strong></td>
+      <td class="mono">${s.runtime_sec}с</td>
+      <td class="mono">${new Date(s.created_at).toLocaleString("ru-RU")}</td>
+    `;
+    tb.appendChild(tr);
+  }
+}
+
+async function exportUniversalXlsx() {
+  syncUniversalModelFromInputs();
+  try {
+    const res = await fetch("/api/universal/export-xlsx", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(state.universalModel),
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${state.universalModel.name || "optiforge_model"}.xlsx`;
+    a.click();
+    URL.revokeObjectURL(url);
+    toast("Книга модели выгружена в .XLSX");
+  } catch (err) {
+    toast(err.message, "err");
+  }
+}
+
+async function importUniversalXlsx(file) {
+  try {
+    const fd = new FormData();
+    fd.append("file", file);
+    const model = await apiFetch("/api/universal/import-xlsx", {
+      method: "POST",
+      body: fd,
+    });
+    state.universalModel = model;
+    renderUniversalEditor();
+    await loadScriptLogs();
+    toast(`Модель «${model.name}» импортирована из Excel`);
+  } catch (err) {
+    toast(err.message, "err");
+  }
+}
+
+function getLlmConfig() {
+  return {
+    enabled: Boolean($("llm-enabled").checked),
+    base_url: $("llm-base-url").value.trim() || "http://127.0.0.1:11434/v1",
+    model_name: $("llm-model").value.trim() || "qwen2.5:14b",
+    api_key: $("llm-api-key").value.trim(),
+  };
+}
+
+function persistLlmConfigUI() {
+  localStorage.setItem("optiforge_llm_cfg", JSON.stringify(getLlmConfig()));
+}
+
+function loadLlmConfigUI() {
+  try {
+    const raw = localStorage.getItem("optiforge_llm_cfg");
+    if (!raw) return;
+    const cfg = JSON.parse(raw);
+    $("llm-enabled").checked = Boolean(cfg.enabled);
+    if (cfg.base_url) $("llm-base-url").value = cfg.base_url;
+    if (cfg.model_name) $("llm-model").value = cfg.model_name;
+    if (cfg.api_key) $("llm-api-key").value = cfg.api_key;
+  } catch {
+    /* ignore */
+  }
+}
+
+async function runUniversalCopilot() {
+  if (!state.universalLastResult) {
+    return toast("Сначала запустите расчёт оптимума", "err");
+  }
+  try {
+    const memo = await apiFetch("/api/copilot/analyze", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        model_id: state.universalModel.id || null,
+        dataset_id: state.activeDataset?.id || null,
+        solve_result: state.universalLastResult,
+        llm_config: getLlmConfig(),
+      }),
+    });
+    const box = $("univ-copilot-memo");
+    box.classList.remove("hidden");
+    box.innerHTML = `
+      <div><strong>${memo.headline}</strong> <span class="tag tag-neutral mono">${memo.mode}</span></div>
+      <div style="font-size:12.5px;">${memo.narrative}</div>
+      <div><strong>Ключевые факты:</strong><ul>${memo.key_findings.map((x) => `<li>${x}</li>`).join("")}</ul></div>
+      <div><strong>План действий директора:</strong><ul>${memo.action_plan.map((x) => `<li>${x}</li>`).join("")}</ul></div>
+      <div><strong>Риски:</strong><ul>${memo.risk_alerts.map((x) => `<li>${x}</li>`).join("")}</ul></div>
+    `;
+  } catch (err) {
+    toast(err.message, "err");
+  }
+}
+
+async function buildModelWithCopilot() {
+  const prompt = $("ai-prompt-input").value.trim();
+  if (prompt.length < 5) {
+    return toast("Опишите бизнес-задачу хотя бы в нескольких словах", "err");
+  }
+  try {
+    const out = await apiFetch("/api/copilot/build-model", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        prompt,
+        domain_category: "general",
+        llm_config: getLlmConfig(),
+      }),
+    });
+    state.universalModel = out.model;
+    switchSheet("universal");
+    renderUniversalEditor();
+    if (out.preview_result) renderUniversalResult(out.preview_result);
+    await loadScriptLogs();
+    toast(`ИИ-конструктор собрал модель (${out.mode})`);
+  } catch (err) {
+    toast(err.message, "err");
+  }
+}
+
+async function openSavedUniversalModel(modelId) {
+  try {
+    const data = await apiFetch(
+      `/api/universal/models/${encodeURIComponent(modelId)}`,
+    );
+    state.universalModel = data.model;
+    switchSheet("universal");
+    renderUniversalEditor();
+    if (data.last_result) {
+      renderUniversalResult(data.last_result);
+    } else {
+      $("univ-result-card").classList.add("hidden");
+    }
+    await loadUniversalScenarios(modelId);
+  } catch (err) {
+    toast(err.message, "err");
+  }
+}
+
+async function loadCockpit() {
+  try {
+    const data = await apiFetch("/api/executive/cockpit");
+    const hBadge = $("cockpit-health-badge");
+    hBadge.className = `tag mono ${
+      data.overall_health === "OK"
+        ? "tag-ok"
+        : data.overall_health === "WARN"
+          ? "tag-warn"
+          : "tag-err"
+    }`;
+    hBadge.textContent = `Здоровье контура: ${data.overall_health}`;
+    $("cockpit-gain-badge").textContent = data.total_estimated_gain_label;
+
+    const sigWrap = $("cockpit-signals");
+    sigWrap.innerHTML = "";
+    for (const s of data.signals) {
+      const card = document.createElement("div");
+      card.className = "signal-card";
+      card.innerHTML = `
+        <div class="signal-head">
+          <span class="signal-title">${s.title}</span>
+          <span class="signal-dot ${s.status}" title="${s.status}"></span>
+        </div>
+        <div class="signal-metric mono">${s.primary_metric}</div>
+        <div class="signal-sub">${s.subtext}</div>
+        <div class="signal-action">→ ${s.recommended_action}</div>
+      `;
+      card.onclick = () => {
+        if (s.domain === "production") {
+          switchSheet(data.aps_runs_count > 0 ? "gantt" : "home");
+        } else if (s.model_id) {
+          openSavedUniversalModel(s.model_id);
+        } else {
+          const tpl = state.universalTemplates.find(
+            (t) => t.domain_category === s.domain,
+          );
+          if (tpl) {
+            state.universalModel = JSON.parse(JSON.stringify(tpl));
+            state.universalModel.id = null;
+            switchSheet("universal");
+            renderUniversalEditor();
+            toast(`Открыт отраслевой шаблон «${tpl.name}»`);
+          }
+        }
+      };
+      sigWrap.appendChild(card);
+    }
+
+    $("cockpit-brief").innerHTML = `
+      <strong>Вывод гибридного ИИ-директора:</strong>
+      <ul style="margin:4px 0 0 16px;padding:0;">
+        ${data.ai_executive_brief.map((line) => `<li>${line}</li>`).join("")}
+      </ul>
+    `;
+
+    const bTb = $("cockpit-bottlenecks-tbody");
+    bTb.innerHTML = "";
+    if (!data.top_bottlenecks.length) {
+      bTb.innerHTML = `<tr><td colspan="4" class="muted">Нет зафиксированных узких горлышек — запустите модели.</td></tr>`;
+    } else {
+      for (const b of data.top_bottlenecks) {
+        const tr = document.createElement("tr");
+        tr.innerHTML = `
+          <td>${b.source}</td>
+          <td><strong>${b.constraint_name}</strong><div class="muted">${b.action_hint}</div></td>
+          <td class="mono">${b.utilization_pct}%</td>
+          <td class="mono">${b.shadow_price !== null ? b.shadow_price : "—"}</td>
+        `;
+        bTb.appendChild(tr);
+      }
+    }
+
+    const mTb = $("cockpit-models-tbody");
+    mTb.innerHTML = "";
+    if (!data.saved_models.length) {
+      mTb.innerHTML = `<tr><td colspan="5" class="muted">Сохранённых моделей пока нет. Откройте шаблон и нажмите «💾 Сохранить в БД».</td></tr>`;
+    } else {
+      for (const m of data.saved_models) {
+        const tr = document.createElement("tr");
+        tr.innerHTML = `
+          <td><strong>${m.name}</strong></td>
+          <td class="mono">${m.domain_category}</td>
+          <td><span class="tag tag-neutral">${m.version_tag}</span></td>
+          <td class="mono">${m.last_objective !== null ? fmtCost(m.last_objective) : "—"}</td>
+          <td style="display:flex;gap:4px;">
+            <button class="btn btn-outline small" data-open-id="${m.id}">Открыть</button>
+            <button class="btn btn-outline small" data-del-id="${m.id}">×</button>
+          </td>
+        `;
+        tr.querySelector(`[data-open-id="${m.id}"]`).onclick = () =>
+          openSavedUniversalModel(m.id);
+        tr.querySelector(`[data-del-id="${m.id}"]`).onclick = async () => {
+          await apiFetch(`/api/universal/models/${encodeURIComponent(m.id)}`, {
+            method: "DELETE",
+          });
+          await loadCockpit();
+          toast("Модель удалена");
+        };
+        mTb.appendChild(tr);
+      }
+    }
+  } catch (err) {
+    toast(err.message, "err");
+  }
+}
+
 (async function init() {
   wireEvents();
+  loadLlmConfigUI();
   try {
     await loadTemplates();
     await loadUniversalTemplates();
     renderUniversalEditor();
     await loadNeuralStatus();
     await loadScriptLogs();
+    await loadCockpit();
     const hasDatasets = await loadDatasets();
     if (hasDatasets) {
       await runOptimization();

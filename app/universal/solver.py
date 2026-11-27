@@ -3,19 +3,21 @@
 from __future__ import annotations
 
 import time
+from datetime import UTC, datetime
 
 import numpy as np
 from scipy.optimize import Bounds, LinearConstraint, linprog, milp, minimize
 
 from app.domain.errors import DatasetValidationError
 from app.universal.models import (
-    BusinessConstraint,
-    DecisionVariable,
     UniversalConstraintResult,
     UniversalModel,
     UniversalSolveResult,
     UniversalVariableResult,
 )
+from app.universal.templates import list_universal_templates
+
+__all__ = ["list_universal_templates", "solve_universal_model"]
 
 
 def solve_universal_model(model: UniversalModel) -> UniversalSolveResult:
@@ -179,9 +181,14 @@ def solve_universal_model(model: UniversalModel) -> UniversalSolveResult:
             if status != "INFEASIBLE" and not res.success:
                 status = "FEASIBLE"
 
+    now_iso = datetime.now(UTC).isoformat()
+
     if x_sol is None or status == "INFEASIBLE":
         return UniversalSolveResult(
+            model_id=model.id,
             model_name=model.name,
+            domain_category=model.domain_category,
+            version_tag=model.version_tag,
             status="INFEASIBLE",
             solver_engine=engine_name,
             sense=model.sense,
@@ -192,6 +199,7 @@ def solve_universal_model(model: UniversalModel) -> UniversalSolveResult:
             bottleneck_insights=[
                 "Решения не существует: проверьте противоречивые ограничения (например, минимум спроса превышает доступный лимит)."
             ],
+            solved_at=now_iso,
         )
 
     obj_val = 0.0
@@ -213,6 +221,7 @@ def solve_universal_model(model: UniversalModel) -> UniversalSolveResult:
                 id=v.id,
                 name=v.name,
                 var_type=v.var_type,
+                unit=v.unit,
                 value=round(val, 4),
                 lower_bound=v.lower_bound,
                 upper_bound=v.upper_bound,
@@ -228,7 +237,7 @@ def solve_universal_model(model: UniversalModel) -> UniversalSolveResult:
         lhs = float(A[ci] @ x_sol)
         slack = abs(con.rhs - lhs)
         util = (
-            min(100.0, (lhs / con.rhs) * 100.0)
+            min(100.0, max(0.0, (lhs / con.rhs) * 100.0))
             if abs(con.rhs) > 1e-9
             else (100.0 if slack < 1e-4 else 0.0)
         )
@@ -263,7 +272,10 @@ def solve_universal_model(model: UniversalModel) -> UniversalSolveResult:
         )
 
     return UniversalSolveResult(
+        model_id=model.id,
         model_name=model.name,
+        domain_category=model.domain_category,
+        version_tag=model.version_tag,
         status=status,  # type: ignore[arg-type]
         solver_engine=engine_name,
         sense=model.sense,
@@ -272,165 +284,5 @@ def solve_universal_model(model: UniversalModel) -> UniversalSolveResult:
         variables=var_results,
         constraints=con_results,
         bottleneck_insights=insights,
+        solved_at=now_iso,
     )
-
-
-def list_universal_templates() -> list[UniversalModel]:
-    """Optional reference business models (Banking Portfolio & Logistics Mix)."""
-    bank_model = UniversalModel(
-        id="univ-bank-portfolio",
-        name="Банк: Оптимальный кредитно-инвестиционный портфель (100 млн ₽)",
-        description=(
-            "Максимизация чистого процентного дохода банка при жёстких нормативах ЦБ "
-            "(ликвидность, риск RWA, лимиты концентрации и спрос по сегментам)."
-        ),
-        sense="maximize",
-        variables=[
-            DecisionVariable(
-                id="CORP",
-                name="Корпоративные кредиты (млн ₽)",
-                var_type="continuous",
-                lower_bound=15,
-                upper_bound=45,
-                obj_coeff=0.185,
-            ),
-            DecisionVariable(
-                id="MORT",
-                name="Ипотека с господдержкой (млн ₽)",
-                var_type="continuous",
-                lower_bound=10,
-                upper_bound=40,
-                obj_coeff=0.142,
-            ),
-            DecisionVariable(
-                id="SME",
-                name="Кредитование МСБ (млн ₽)",
-                var_type="continuous",
-                lower_bound=5,
-                upper_bound=25,
-                obj_coeff=0.225,
-            ),
-            DecisionVariable(
-                id="FACT",
-                name="Факторинг цепочек поставок (млн ₽)",
-                var_type="continuous",
-                lower_bound=0,
-                upper_bound=20,
-                obj_coeff=0.205,
-            ),
-            DecisionVariable(
-                id="OFZ",
-                name="Гособлигации ОФЗ (млн ₽)",
-                var_type="continuous",
-                lower_bound=10,
-                upper_bound=50,
-                obj_coeff=0.115,
-            ),
-        ],
-        constraints=[
-            BusinessConstraint(
-                id="C_CAP",
-                name="Совокупный капитал к размещению (<= 100 млн ₽)",
-                operator="<=",
-                rhs=100.0,
-                coefficients={"CORP": 1, "MORT": 1, "SME": 1, "FACT": 1, "OFZ": 1},
-            ),
-            BusinessConstraint(
-                id="C_RWA",
-                name="Лимит взвешенного риска RWA (<= 72)",
-                operator="<=",
-                rhs=72.0,
-                coefficients={"CORP": 0.85, "MORT": 0.5, "SME": 1.15, "FACT": 0.9, "OFZ": 0.0},
-            ),
-            BusinessConstraint(
-                id="C_LIQ",
-                name="Обязательная ликвидность в ОФЗ (>= 20% портфеля)",
-                operator=">=",
-                rhs=20.0,
-                coefficients={"OFZ": 1},
-            ),
-            BusinessConstraint(
-                id="C_RISK_CAP",
-                name="Доля высокодоходного МСБ + Факторинг (<= 35 млн ₽)",
-                operator="<=",
-                rhs=35.0,
-                coefficients={"SME": 1, "FACT": 1},
-            ),
-        ],
-    )
-
-    procurement_mix = UniversalModel(
-        id="univ-logistics-mix",
-        name="Агрохолдинг: Закупки у 4 поставщиков + Склад скоропорта",
-        description="Минимизация затрат на закупку сырья и доставку (включая целые рейсы фур) при жёстком спросе и лимите холодильника.",
-        sense="minimize",
-        variables=[
-            DecisionVariable(
-                id="SUP_A_TON",
-                name="Закупка у Поставщика А (т)",
-                var_type="continuous",
-                lower_bound=0,
-                upper_bound=120,
-                obj_coeff=42000,
-            ),
-            DecisionVariable(
-                id="SUP_A_TRUCK",
-                name="Рейсы Поставщика А (0/1)",
-                var_type="binary",
-                obj_coeff=18000,
-            ),
-            DecisionVariable(
-                id="SUP_B_TON",
-                name="Закупка у Поставщика Б (т)",
-                var_type="continuous",
-                lower_bound=0,
-                upper_bound=90,
-                obj_coeff=39500,
-            ),
-            DecisionVariable(
-                id="SUP_B_TRUCK",
-                name="Рейсы Поставщика Б (0/1)",
-                var_type="binary",
-                obj_coeff=32000,
-            ),
-            DecisionVariable(
-                id="SUP_C_TON",
-                name="Срочный поставщик В (т)",
-                var_type="continuous",
-                lower_bound=0,
-                upper_bound=60,
-                obj_coeff=48000,
-            ),
-        ],
-        constraints=[
-            BusinessConstraint(
-                id="DEMAND",
-                name="Потребность производства (>= 150 т)",
-                operator=">=",
-                rhs=150.0,
-                coefficients={"SUP_A_TON": 1, "SUP_B_TON": 1, "SUP_C_TON": 1},
-            ),
-            BusinessConstraint(
-                id="COLD_CAP",
-                name="Вместимость холодильника (<= 175 т)",
-                operator="<=",
-                rhs=175.0,
-                coefficients={"SUP_A_TON": 1, "SUP_B_TON": 1, "SUP_C_TON": 1},
-            ),
-            BusinessConstraint(
-                id="LINK_A",
-                name="Привязка объёма А к запуску фуры (<= 0)",
-                operator="<=",
-                rhs=0.0,
-                coefficients={"SUP_A_TON": 1, "SUP_A_TRUCK": -120},
-            ),
-            BusinessConstraint(
-                id="LINK_B",
-                name="Привязка объёма Б к запуску фуры (<= 0)",
-                operator="<=",
-                rhs=0.0,
-                coefficients={"SUP_B_TON": 1, "SUP_B_TRUCK": -90},
-            ),
-        ],
-    )
-    return [bank_model, procurement_mix]

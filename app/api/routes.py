@@ -41,7 +41,25 @@ from app.io.spreadsheets import (
 )
 from app.olap.multicube import build_multicube_bundle
 from app.storage.repository import OptiForgeRepository
-from app.universal.models import UniversalModel, UniversalSolveResult
+from app.universal.copilot import (
+    analyze_with_copilot,
+    build_executive_cockpit,
+    build_model_from_prompt,
+)
+from app.universal.excel_io import (
+    export_universal_model_xlsx,
+    import_universal_model_xlsx,
+)
+from app.universal.models import (
+    CopilotAnalyzeRequest,
+    CopilotBuildRequest,
+    CopilotMemoResponse,
+    ExecutiveCockpitResponse,
+    UniversalModel,
+    UniversalModelSummary,
+    UniversalScenarioRecord,
+    UniversalSolveResult,
+)
 from app.universal.solver import list_universal_templates, solve_universal_model
 
 router = APIRouter(prefix="/api", tags=["optiforge"])
@@ -720,3 +738,155 @@ async def solve_universal(model: UniversalModel, request: Request) -> UniversalS
         ),
     )
     return res
+
+
+@router.get("/universal/models")
+async def list_saved_universal_models(request: Request) -> list[UniversalModelSummary]:
+    """List persisted custom & industry business optimization models."""
+    _, repo, _, _ = _deps(request)
+    return repo.list_universal_models()
+
+
+@router.post("/universal/models")
+async def save_universal_model_endpoint(
+    model: UniversalModel,
+    request: Request,
+    solve_now: bool = True,
+) -> dict[str, Any]:
+    """Save (create or update) a universal business model and optionally solve immediately."""
+    _, repo, _, _ = _deps(request)
+    res: UniversalSolveResult | None = solve_universal_model(model) if solve_now else None
+    saved = repo.save_universal_model(model, last_result=res)
+    if res is not None and saved.id:
+        res = res.model_copy(update={"model_id": saved.id})
+        repo.save_universal_scenario(saved.id, res)
+    repo.record_script_log(
+        script_code="SAVE_MODEL",
+        script_name=f"Сохранение модели ({saved.name})",
+        category="calc",
+        status="OK" if (res is None or res.status in {"OPTIMAL", "FEASIBLE"}) else "ERROR",
+        duration_sec=res.runtime_sec if res else 0.01,
+        rows_processed=len(saved.variables),
+        summary=f"[{saved.domain_category}/{saved.version_tag}] переменных={len(saved.variables)}, правил={len(saved.constraints)}",
+    )
+    return {"model": saved, "result": res}
+
+
+@router.get("/universal/models/{model_id}")
+async def get_saved_universal_model(model_id: str, request: Request) -> dict[str, Any]:
+    """Retrieve a saved universal model, latest result, and scenario history."""
+    _, repo, _, _ = _deps(request)
+    model, last_res = repo.get_universal_model(model_id)
+    scenarios = repo.list_universal_scenarios(model_id)
+    return {"model": model, "last_result": last_res, "scenarios": scenarios}
+
+
+@router.delete("/universal/models/{model_id}")
+async def delete_saved_universal_model(model_id: str, request: Request) -> dict[str, str]:
+    """Delete a saved universal model from SQLite."""
+    _, repo, _, _ = _deps(request)
+    repo.delete_universal_model(model_id)
+    return {"status": "deleted", "model_id": model_id}
+
+
+@router.post("/universal/models/{model_id}/solve")
+async def solve_saved_universal_model(
+    model_id: str,
+    request: Request,
+    version_tag: str | None = None,
+) -> UniversalSolveResult:
+    """Re-solve a persisted universal model under a named scenario version and snapshot it."""
+    _, repo, _, _ = _deps(request)
+    model, _ = repo.get_universal_model(model_id)
+    if version_tag:
+        model = model.model_copy(update={"version_tag": version_tag})
+        repo.save_universal_model(model)
+    res = solve_universal_model(model)
+    repo.save_universal_scenario(model_id, res)
+    repo.record_script_log(
+        script_code="SCENARIO_SOLVE",
+        script_name=f"Сценарий «{model.version_tag}»: {model.name}",
+        category="calc",
+        status="OK" if res.status in {"OPTIMAL", "FEASIBLE"} else "ERROR",
+        duration_sec=res.runtime_sec,
+        rows_processed=len(model.variables),
+        summary=f"{res.solver_engine}: {res.status}, цель={res.objective_value}",
+    )
+    return res
+
+
+@router.get("/universal/models/{model_id}/scenarios")
+async def get_universal_scenarios(model_id: str, request: Request) -> list[UniversalScenarioRecord]:
+    """List scenario snapshots (Fact / Plan / Stress) for a saved universal model."""
+    _, repo, _, _ = _deps(request)
+    return repo.list_universal_scenarios(model_id)
+
+
+@router.post("/universal/export-xlsx")
+async def export_universal_xlsx(model: UniversalModel) -> Response:
+    """Solve and export any UniversalModel to a multi-sheet .xlsx workbook."""
+    res = solve_universal_model(model)
+    raw = export_universal_model_xlsx(model, result=res)
+    return Response(
+        content=raw,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": 'attachment; filename="optiforge_model.xlsx"'},
+    )
+
+
+@router.post("/universal/import-xlsx")
+async def import_universal_xlsx(
+    request: Request,
+    file: Annotated[UploadFile, File(...)],
+) -> UniversalModel:
+    """Parse an uploaded .xlsx workbook into a validated UniversalModel."""
+    _, repo, _, _ = _deps(request)
+    t0 = time.monotonic()
+    raw = await file.read()
+    model = import_universal_model_xlsx(raw)
+    repo.record_script_log(
+        script_code="IMP_UNIV_XLSX",
+        script_name=f"Импорт модели из Excel ({file.filename or 'model.xlsx'})",
+        category="import",
+        status="OK",
+        duration_sec=time.monotonic() - t0,
+        rows_processed=len(model.variables) + len(model.constraints),
+        summary=f"Импортировано: {len(model.variables)} перем., {len(model.constraints)} правил",
+    )
+    return model
+
+
+# --- Executive Cockpit & Hybrid AI Copilot ---
+
+
+@router.get("/executive/cockpit")
+async def get_executive_cockpit(request: Request) -> ExecutiveCockpitResponse:
+    """Return unified C-level health lights, top bottlenecks, and active saved models."""
+    _, repo, _, _ = _deps(request)
+    return build_executive_cockpit(repo)
+
+
+@router.post("/copilot/analyze")
+async def copilot_analyze(req: CopilotAnalyzeRequest, request: Request) -> CopilotMemoResponse:
+    """Generate C-level analytical memo from math outputs (Autonomous or External LLM)."""
+    _, repo, _, _ = _deps(request)
+    return analyze_with_copilot(req, repo)
+
+
+@router.post("/copilot/build-model")
+async def copilot_build_model(req: CopilotBuildRequest, request: Request) -> dict[str, Any]:
+    """Construct a runnable UniversalModel from natural text description."""
+    _, repo, _, _ = _deps(request)
+    t0 = time.monotonic()
+    model, mode = build_model_from_prompt(req)
+    res = solve_universal_model(model)
+    repo.record_script_log(
+        script_code="AI_BUILD_MODEL",
+        script_name=f"ИИ-сборка модели ({model.domain_category})",
+        category="calc",
+        status="OK" if res.status in {"OPTIMAL", "FEASIBLE"} else "ERROR",
+        duration_sec=time.monotonic() - t0,
+        rows_processed=len(model.variables),
+        summary=f"Режим: {mode}, {res.solver_engine}, цель={res.objective_value}",
+    )
+    return {"mode": mode, "model": model, "preview_result": res}
