@@ -101,10 +101,18 @@ def test_real_browser_e2e_cockpit_universal_bom_blackouts_gantt(tmp_path: Path) 
             page.click("#btn-univ-save")
             page.wait_for_selector("#univ-scenarios-tbody tr", timeout=8000)
 
-            # Tornado parameter sensitivity (±20%) on the active feasible model before breakback locks LB=UB
+            # Tornado parameter sensitivity (±20%), Monte Carlo VaR & Plan-vs-Fact Bridge
             page.click("#btn-univ-tornado")
             page.wait_for_selector("#univ-tornado-wrap:not(.hidden) svg rect", timeout=8000)
             assert page.locator("#univ-tornado-wrap svg rect").count() >= 1
+
+            page.click("#btn-univ-mc")
+            page.wait_for_selector("#univ-mc-wrap:not(.hidden) svg rect", timeout=8000)
+            assert page.locator("#univ-mc-wrap svg rect").count() >= 3
+
+            page.click("#btn-univ-variance")
+            page.wait_for_selector("#univ-variance-wrap:not(.hidden) tbody tr", timeout=8000)
+            assert page.locator("#univ-variance-wrap tbody tr").count() >= 2
 
             page.select_option("#univ-wf-select", "IN_REVIEW")
             page.click("#btn-univ-wf-set")
@@ -180,6 +188,11 @@ def test_real_browser_e2e_cockpit_universal_bom_blackouts_gantt(tmp_path: Path) 
             assert page.locator("#hc-hierarchy-tbody tr").count() >= 4
             assert page.locator("#hc-cells-tbody tr").count() == 24
             assert page.locator("#hc-overrides-tbody tr").count() >= 1
+            ov_before = page.locator("#hc-overrides-tbody tr").count()
+            hc_inp = page.locator("#hc-cells-tbody .hc-cell-input").first
+            hc_inp.fill("42")
+            hc_inp.dispatch_event("change")
+            assert page.locator("#hc-overrides-tbody tr").count() >= ov_before + 1
             assert page.locator("#hc-trend-svg rect").count() >= 6
             page.wait_for_function(
                 "document.querySelectorAll('#hc-saved-select option').length >= 2",
@@ -212,12 +225,18 @@ def test_real_browser_e2e_cockpit_universal_bom_blackouts_gantt(tmp_path: Path) 
             assert "CREATE TABLE IF NOT EXISTS hypercubes" in page.inner_text("#saas-arch-info")
             page.click("#btn-close-saas")
 
-            # 3e) Data Quality Firewall modal & Live WebSocket status badge
+            # 3e) Data Quality Firewall modal, Live WebSocket badge & Command Palette
             assert "Live" in page.inner_text("#ws-live-badge")
             page.click("#btn-dq-audit")
             page.wait_for_selector("#dq-modal:not(.hidden)", timeout=5000)
             assert "Score" in page.inner_text("#dq-score-badge")
             page.click("#btn-close-dq")
+
+            page.click("#btn-cmd-palette")
+            page.wait_for_selector("#cmd-palette-modal:not(.hidden)", timeout=5000)
+            page.fill("#cmd-palette-input", "Ганта")
+            page.press("#cmd-palette-input", "Enter")
+            page.wait_for_selector("#sheet-gantt.active", timeout=5000)
 
             # 4) Verify D01.01 audit logs populated
             page.click('.wb-tab[data-sheet="d01"]')

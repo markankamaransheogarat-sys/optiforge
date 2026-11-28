@@ -112,6 +112,11 @@ from app.universal.models import (
     UniversalSolveResult,
     WorkflowTransitionRequest,
 )
+from app.universal.monte_carlo_biz import (
+    BusinessMonteCarloRequest,
+    BusinessMonteCarloResponse,
+    run_business_monte_carlo,
+)
 from app.universal.onboarding import bootstrap_demo_holding
 from app.universal.sensitivity import (
     SensitivityRequest,
@@ -119,6 +124,14 @@ from app.universal.sensitivity import (
     analyze_universal_sensitivity,
 )
 from app.universal.solver import list_universal_templates, solve_universal_model
+from app.universal.variance import (
+    HypercubeVarianceRequest,
+    HypercubeVarianceResponse,
+    VarianceRequest,
+    VarianceResponse,
+    compute_hypercube_variance,
+    compute_universal_variance,
+)
 
 
 def _sign_session_token(username: str, role: str, secret: str) -> str:
@@ -1899,6 +1912,59 @@ async def export_executive_board_pack(
         {"Content-Disposition": f'attachment; filename="board_pack_{ws}.html"'} if download else {}
     )
     return HTMLResponse(html_doc, headers=headers)
+
+
+# --- Pillar 6: Plan-vs-Fact Variance Bridge & Stochastic Business Monte Carlo VaR ---
+
+
+@router.post("/universal/variance")
+async def universal_variance_endpoint(
+    req: VarianceRequest,
+    request: Request,
+) -> VarianceResponse:
+    """Compute Plan-vs-Actual Variance Bridge (Volume / Rate / Mix attribution)."""
+    _, repo, _, _ = _deps(request)
+    res = compute_universal_variance(req)
+    repo.record_script_log(
+        script_code="PLAN_FACT_VARIANCE",
+        script_name=f"План-Факт мост ({req.plan_model.name})",
+        category="calc",
+        status="OK",
+        duration_sec=0.04,
+        rows_processed=len(res.items),
+        summary=res.executive_summary[:180],
+    )
+    return res
+
+
+@router.post("/hypercubes/variance")
+async def hypercube_variance_endpoint(
+    req: HypercubeVarianceRequest,
+    request: Request,
+) -> HypercubeVarianceResponse:
+    """Compare two Hypercube models across slice x period cells."""
+    _, _, _, _ = _deps(request)
+    return compute_hypercube_variance(req)
+
+
+@router.post("/universal/montecarlo")
+async def universal_montecarlo_endpoint(
+    req: BusinessMonteCarloRequest,
+    request: Request,
+) -> BusinessMonteCarloResponse:
+    """Run stochastic Monte Carlo VaR / Earnings-at-Risk stress test on a UniversalModel."""
+    _, repo, _, _ = _deps(request)
+    res = run_business_monte_carlo(req)
+    repo.record_script_log(
+        script_code="BIZ_MONTECARLO",
+        script_name=f"Монте-Карло VaR ({req.model.name}, N={req.simulations})",
+        category="calc",
+        status="OK" if res.feasible_count > 0 else "ERROR",
+        duration_sec=0.08,
+        rows_processed=req.simulations,
+        summary=res.risk_verdict[:180],
+    )
+    return res
 
 
 @ws_router.websocket("/ws/workspace")

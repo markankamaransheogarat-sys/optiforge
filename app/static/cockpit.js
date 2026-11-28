@@ -1043,6 +1043,37 @@
     // ---------- 14. Board Pack, Tornado Sensitivity, DQ Firewall & Live WS ----------
     byId("btn-board-pack")?.addEventListener("click", openExecutiveBoardPack);
     byId("btn-univ-tornado")?.addEventListener("click", runUniversalTornado);
+    byId("btn-univ-mc")?.addEventListener("click", runUniversalMonteCarlo);
+    byId("btn-univ-variance")?.addEventListener(
+      "click",
+      runUniversalVarianceBridge,
+    );
+    byId("btn-hc-clear-overrides")?.addEventListener("click", () => {
+      if (!activeCube) return;
+      activeCube.cell_overrides = {};
+      renderHypercubeEditor();
+      if (lastHypercubeResult) renderHypercubeResults(lastHypercubeResult);
+      toast("Ручные правки ячеек очищены");
+    });
+    byId("btn-cmd-palette")?.addEventListener("click", openCommandPalette);
+    byId("btn-close-cmd")?.addEventListener("click", () => {
+      byId("cmd-palette-modal")?.classList.add("hidden");
+    });
+    byId("cmd-palette-input")?.addEventListener("input", renderCommandPalette);
+    byId("cmd-palette-input")?.addEventListener("keydown", (e) => {
+      if (e.key === "Escape")
+        byId("cmd-palette-modal")?.classList.add("hidden");
+      if (e.key === "Enter") {
+        const firstBtn = byId("cmd-palette-list")?.querySelector("button");
+        if (firstBtn) firstBtn.click();
+      }
+    });
+    document.addEventListener("keydown", (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        openCommandPalette();
+      }
+    });
     byId("btn-dq-audit")?.addEventListener("click", openDqAuditModal);
     byId("btn-close-dq")?.addEventListener("click", () => {
       byId("dq-modal")?.classList.add("hidden");
@@ -1770,18 +1801,91 @@
     const cb = byId("hc-cells-tbody");
     if (ch && cb) {
       const mIds = measures.map((m) => m.id);
+      const editableSet = new Set(
+        measures
+          .filter((m) => m.kind === "decision" || m.kind === "parameter")
+          .map((m) => m.id),
+      );
+      const ov = activeCube?.cell_overrides || {};
       ch.innerHTML = `<tr><th>Срез (Dimension)</th><th>Период</th>${mIds.map((id) => `<th class="mono">${esc(id)}</th>`).join("")}</tr>`;
       cb.innerHTML = (res.cells || [])
         .map(
-          (cell) => `
+          (cell, rIdx) => `
           <tr>
             <td><strong>${esc(cell.slice_key)}</strong></td>
             <td class="mono">${esc(cell.period)}</td>
-            ${mIds.map((id) => `<td class="mono">${fmtCost(cell.values[id])}</td>`).join("")}
+            ${mIds
+              .map((id, cIdx) => {
+                const rawVal = cell.values[id] ?? 0;
+                if (!editableSet.has(id)) {
+                  return `<td class="mono">${fmtCost(rawVal)}</td>`;
+                }
+                const hasOv = ["VAL", "UB", "LB"].some(
+                  (pfx) =>
+                    `${pfx}|${id}|${cell.slice_key}|${cell.period}` in ov,
+                );
+                const cls = hasOv
+                  ? "cell-edit mono hc-cell-input"
+                  : "cell-edit mono hc-cell-input";
+                const style = hasOv
+                  ? "background:#eff6ff;border-color:#2563eb;font-weight:600;"
+                  : "";
+                return `<td><input class="${cls}" type="number" step="any" style="${style}min-width:74px" data-r="${rIdx}" data-c="${cIdx}" data-measure="${esc(id)}" data-slice="${esc(cell.slice_key)}" data-period="${esc(cell.period)}" value="${Number(rawVal).toFixed(2).replace(/\.00$/, "")}" /></td>`;
+              })
+              .join("")}
           </tr>
         `,
         )
         .join("");
+
+      const applyCellEdit = (inp, rawStr) => {
+        if (!activeCube) return;
+        const num = parseFloat(String(rawStr).replace(",", "."));
+        if (Number.isNaN(num)) return;
+        if (!activeCube.cell_overrides) activeCube.cell_overrides = {};
+        const mode = byId("hc-edit-mode")?.value || "VAL";
+        const key = `${mode}|${inp.dataset.measure}|${inp.dataset.slice}|${inp.dataset.period}`;
+        activeCube.cell_overrides[key] = num;
+        inp.style.background = "#eff6ff";
+        inp.style.borderColor = "#2563eb";
+        inp.style.fontWeight = "600";
+        renderHypercubeEditor();
+      };
+
+      cb.querySelectorAll(".hc-cell-input").forEach((inp) => {
+        inp.addEventListener("change", () => {
+          applyCellEdit(inp, inp.value);
+          toast(
+            `Ячейка зафиксирована (${byId("hc-edit-mode")?.value || "VAL"}) — нажмите «▶ Решить»`,
+          );
+        });
+        inp.addEventListener("paste", (ev) => {
+          const txt = ev.clipboardData?.getData("text/plain") || "";
+          if (!txt.includes("\t") && !txt.includes("\n")) return;
+          ev.preventDefault();
+          const startR = Number(inp.dataset.r);
+          const startC = Number(inp.dataset.c);
+          const rows = txt.trimEnd().split(/\r?\n/);
+          let updated = 0;
+          rows.forEach((line, dr) => {
+            const cols = line.split("\t");
+            cols.forEach((valStr, dc) => {
+              const target = cb.querySelector(
+                `.hc-cell-input[data-r="${startR + dr}"][data-c="${startC + dc}"]`,
+              );
+              const parsed = parseFloat(valStr.trim().replace(",", "."));
+              if (target && !Number.isNaN(parsed)) {
+                target.value = parsed;
+                applyCellEdit(target, parsed);
+                updated += 1;
+              }
+            });
+          });
+          if (updated > 0) {
+            toast(`Вставлено ${updated} ячеек из буфера Excel (Ctrl+V)`);
+          }
+        });
+      });
     }
   }
 
@@ -2359,6 +2463,246 @@
     } catch {
       if (badge) badge.textContent = "○ Offline";
     }
+  }
+
+  // ---------- 15. Stochastic Business Monte Carlo VaR, Plan-vs-Fact Bridge & Command Palette ----------
+  async function runUniversalMonteCarlo() {
+    if (typeof syncUniversalModelFromInputs === "function") {
+      syncUniversalModelFromInputs();
+    }
+    const model = typeof state !== "undefined" ? state.universalModel : null;
+    if (!model || !model.variables?.length) {
+      return toast("Сначала загрузите или создайте бизнес-модель", "err");
+    }
+    try {
+      const res = await apiFetch("/api/universal/montecarlo", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          model,
+          simulations: 60,
+          rhs_volatility_pct: 12.0,
+          coeff_volatility_pct: 15.0,
+          seed: 42,
+        }),
+      });
+      const wrap = byId("univ-mc-wrap");
+      if (!wrap) return;
+      wrap.classList.remove("hidden");
+      const bins = res.histogram || [];
+      const maxC = Math.max(1, ...bins.map((b) => b.count));
+      const bw = bins.length ? Math.floor(580 / bins.length) : 40;
+      const barsSvg = bins
+        .map((b, idx) => {
+          const h = Math.max(3, Math.round((b.count / maxC) * 72));
+          const x = 16 + idx * bw;
+          const y = 84 - h;
+          const isLeftTail = idx === 0 && model.sense === "maximize";
+          const fill = isLeftTail ? "#dc2626" : "#2563eb";
+          return `
+            <rect x="${x}" y="${y}" width="${Math.max(8, bw - 6)}" height="${h}" rx="3" fill="${fill}" opacity="0.85"/>
+            <text x="${x + (bw - 6) / 2}" y="${y - 4}" text-anchor="middle" font-size="10" fill="#334155">${b.count}</text>
+            <text x="${x + (bw - 6) / 2}" y="98" text-anchor="middle" font-size="9.5" fill="#64748b">${Math.round(b.bin_start)}</text>
+          `;
+        })
+        .join("");
+
+      wrap.innerHTML = `
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:6px;">
+          <strong style="font-size:12.5px;">🎲 Стохастический Монте-Карло (${res.simulations} прогонов)</strong>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <span class="tag tag-err mono">P5 (VaR 95%): ${fmtCost(res.p5_objective)}</span>
+            <span class="tag tag-neutral mono">Медиана P50: ${fmtCost(res.p50_median)}</span>
+            <span class="tag tag-ok mono">P95 Upside: ${fmtCost(res.p95_objective)}</span>
+            <span class="tag tag-warn mono">Срыв: ${res.infeasible_pct}%</span>
+          </div>
+        </div>
+        <div class="muted" style="font-size:11.5px;margin-bottom:6px;">${esc(res.risk_verdict)}</div>
+        <svg viewBox="0 0 620 108" style="width:100%;max-height:130px;display:block;">${barsSvg}</svg>
+      `;
+      toast("Монте-Карло VaR расчёт завершён");
+    } catch (err) {
+      toast(err.message, "err");
+    }
+  }
+
+  async function runUniversalVarianceBridge() {
+    if (typeof syncUniversalModelFromInputs === "function") {
+      syncUniversalModelFromInputs();
+    }
+    const planModel =
+      typeof state !== "undefined" ? state.universalModel : null;
+    if (!planModel || !planModel.variables?.length) {
+      return toast("Сначала загрузите или создайте бизнес-модель", "err");
+    }
+    // Build a realistic stress/actual model (-10% capacities, +6% key margins) or clone cleanly
+    const actualModel = JSON.parse(JSON.stringify(planModel));
+    actualModel.name = `${planModel.name} (Факт/Стресс)`;
+    actualModel.variables = (actualModel.variables || []).map((v, idx) => ({
+      ...v,
+      obj_coeff: Number(
+        (v.obj_coeff * (idx % 2 === 0 ? 1.06 : 0.92)).toFixed(4),
+      ),
+    }));
+    actualModel.constraints = (actualModel.constraints || []).map((c) => ({
+      ...c,
+      rhs: Number((c.rhs * 0.9).toFixed(4)),
+    }));
+    try {
+      const res = await apiFetch("/api/universal/variance", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          plan_model: planModel,
+          actual_model: actualModel,
+        }),
+      });
+      const wrap = byId("univ-variance-wrap");
+      if (!wrap) return;
+      wrap.classList.remove("hidden");
+      const rowsHtml = (res.items || [])
+        .slice(0, 8)
+        .map(
+          (it) => `
+          <tr>
+            <td><strong>${esc(it.name)}</strong></td>
+            <td class="mono">${fmtCost(it.plan_value)}</td>
+            <td class="mono">${fmtCost(it.actual_value)}</td>
+            <td class="mono">${it.volume_effect >= 0 ? "+" : ""}${fmtCost(it.volume_effect)}</td>
+            <td class="mono">${it.rate_effect >= 0 ? "+" : ""}${fmtCost(it.rate_effect)}</td>
+            <td class="mono"><span class="tag ${it.polarity === "favorable" ? "tag-ok" : it.polarity === "adverse" ? "tag-err" : "tag-neutral"}">${it.total_impact >= 0 ? "+" : ""}${fmtCost(it.total_impact)}</span></td>
+          </tr>
+        `,
+        )
+        .join("");
+
+      wrap.innerHTML = `
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:6px;">
+          <strong style="font-size:12.5px;">📊 План-Факт Факторный Мост (Volume / Rate / Mix)</strong>
+          <div style="display:flex;gap:6px;">
+            <span class="tag tag-neutral mono">Δ Объём: ${res.volume_effect_sum >= 0 ? "+" : ""}${fmtCost(res.volume_effect_sum)}</span>
+            <span class="tag tag-neutral mono">Δ Ставка/Маржа: ${res.rate_effect_sum >= 0 ? "+" : ""}${fmtCost(res.rate_effect_sum)}</span>
+            <span class="tag ${res.total_delta >= 0 ? "tag-ok" : "tag-err"} mono">Итого Δ: ${res.total_delta >= 0 ? "+" : ""}${fmtCost(res.total_delta)}</span>
+          </div>
+        </div>
+        <div class="muted" style="font-size:11.5px;margin-bottom:6px;">${esc(res.executive_summary)}</div>
+        <div class="table-wrap" style="max-height:190px;">
+          <table class="grid-table">
+            <thead><tr><th>Драйвер</th><th>План</th><th>Факт</th><th>Эффект объёма</th><th>Эффект ставки</th><th>Итого вклад</th></tr></thead>
+            <tbody>${rowsHtml}</tbody>
+          </table>
+        </div>
+      `;
+      toast("План-Факт факторный мост построен");
+    } catch (err) {
+      toast(err.message, "err");
+    }
+  }
+
+  function collectCommandItems() {
+    const items = [];
+    document.querySelectorAll(".wb-tab[data-sheet]").forEach((btn) => {
+      items.push({
+        group: "Вкладка",
+        label: btn.textContent.trim(),
+        run: () => btn.click(),
+      });
+    });
+    const quickBtns = [
+      ["btn-run", "Запустить оптимизацию APS (Упаковать план)"],
+      ["btn-demo-holding", "Развернуть Демо-холдинг (1 клик)"],
+      ["btn-board-pack", "Сформировать Executive Board Pack (HTML/PDF)"],
+      ["btn-dq-audit", "Проверить качество данных (DQ Firewall)"],
+      ["btn-univ-tornado", "Торнадо-анализ чувствительности (±20%)"],
+      ["btn-univ-mc", "Стохастический Монте-Карло VaR 95%"],
+      ["btn-univ-variance", "Построить План-Факт факторный мост"],
+      ["btn-hc-save", "Сохранить и решить активный Гиперкуб"],
+      ["btn-saas-arch", "SaaS архитектура и PostgreSQL DDL"],
+    ];
+    for (const [id, lbl] of quickBtns) {
+      const el = byId(id);
+      if (el) {
+        items.push({
+          group: "Действие",
+          label: lbl,
+          run: () => el.click(),
+        });
+      }
+    }
+    const dsSel = byId("dataset-select");
+    if (dsSel) {
+      Array.from(dsSel.options).forEach((opt) => {
+        if (opt.value) {
+          items.push({
+            group: "Датасет APS",
+            label: opt.textContent.trim(),
+            run: () => {
+              dsSel.value = opt.value;
+              dsSel.dispatchEvent(new Event("change"));
+            },
+          });
+        }
+      });
+    }
+    const hcSel = byId("hc-saved-select");
+    if (hcSel) {
+      Array.from(hcSel.options).forEach((opt) => {
+        if (opt.value) {
+          items.push({
+            group: "Гиперкуб",
+            label: opt.textContent.trim(),
+            run: () => {
+              if (typeof switchSheet === "function") switchSheet("hypercube");
+              hcSel.value = opt.value;
+              byId("btn-hc-load-saved")?.click();
+            },
+          });
+        }
+      });
+    }
+    return items;
+  }
+
+  function renderCommandPalette() {
+    const q = (byId("cmd-palette-input")?.value || "").trim().toLowerCase();
+    const list = byId("cmd-palette-list");
+    if (!list) return;
+    const all = collectCommandItems().filter(
+      (it) =>
+        !q ||
+        it.label.toLowerCase().includes(q) ||
+        it.group.toLowerCase().includes(q),
+    );
+    list.innerHTML = "";
+    if (!all.length) {
+      list.innerHTML =
+        '<div class="muted" style="padding:12px;text-align:center;">Ничего не найдено</div>';
+      return;
+    }
+    all.slice(0, 14).forEach((it) => {
+      const b = document.createElement("button");
+      b.className = "btn btn-outline small";
+      b.style.cssText =
+        "display:flex;justify-content:space-between;align-items:center;width:100%;text-align:left;padding:7px 10px;";
+      b.innerHTML = `<span>${esc(it.label)}</span><span class="tag tag-neutral mono" style="font-size:10px">${esc(it.group)}</span>`;
+      b.onclick = () => {
+        byId("cmd-palette-modal")?.classList.add("hidden");
+        it.run();
+      };
+      list.appendChild(b);
+    });
+  }
+
+  function openCommandPalette() {
+    const modal = byId("cmd-palette-modal");
+    const inp = byId("cmd-palette-input");
+    if (!modal) return;
+    modal.classList.remove("hidden");
+    if (inp) {
+      inp.value = "";
+      inp.focus();
+    }
+    renderCommandPalette();
   }
 
   document.addEventListener("DOMContentLoaded", wireExtensions);

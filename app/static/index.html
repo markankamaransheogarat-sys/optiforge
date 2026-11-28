@@ -172,6 +172,14 @@
           >● Live</span
         >
         <button
+          id="btn-cmd-palette"
+          class="btn btn-outline small mono"
+          title="Командная палитра (Ctrl+K / Cmd+K)"
+          style="background: #334155; color: #f8fafc; border-color: #64748b"
+        >
+          ⌘K Поиск
+        </button>
+        <button
           id="btn-auth-open"
           class="btn btn-outline small"
           style="background: #3b4252; color: #f8fafc; border-color: #64748b"
@@ -1686,6 +1694,12 @@
               <button id="btn-univ-tornado" class="btn btn-outline small">
                 🌪 Торнадо (±20%)
               </button>
+              <button id="btn-univ-mc" class="btn btn-outline small">
+                🎲 Монте-Карло VaR
+              </button>
+              <button id="btn-univ-variance" class="btn btn-outline small">
+                📊 План-Факт Мост
+              </button>
               <button id="btn-univ-copilot" class="btn btn-charcoal small">
                 ИИ-разбор для директора
               </button>
@@ -1693,6 +1707,28 @@
           </div>
           <div
             id="univ-tornado-wrap"
+            class="hidden"
+            style="
+              margin-bottom: 12px;
+              border: 1px solid var(--border);
+              border-radius: 6px;
+              padding: 10px;
+              background: #f8fafc;
+            "
+          ></div>
+          <div
+            id="univ-mc-wrap"
+            class="hidden"
+            style="
+              margin-bottom: 12px;
+              border: 1px solid var(--border);
+              border-radius: 6px;
+              padding: 10px;
+              background: #f8fafc;
+            "
+          ></div>
+          <div
+            id="univ-variance-wrap"
             class="hidden"
             style="
               margin-bottom: 12px;
@@ -2382,9 +2418,38 @@
                 </div>
               </div>
               <div>
-                <h4 style="margin: 0 0 6px; font-size: 12.5px">
-                  Разрез по срезам (Dimensions × Periods)
-                </h4>
+                <div
+                  style="
+                    display: flex;
+                    justify-content: space-between;
+                    align-items: center;
+                    gap: 6px;
+                    margin-bottom: 6px;
+                    flex-wrap: wrap;
+                  "
+                >
+                  <h4 style="margin: 0; font-size: 12.5px">
+                    Сетка гиперкуба (редактируемая + Ctrl+V из Excel)
+                  </h4>
+                  <div style="display: flex; gap: 4px; align-items: center">
+                    <select
+                      id="hc-edit-mode"
+                      class="ctrl-select small mono"
+                      title="Режим фиксации при правке ячейки"
+                    >
+                      <option value="VAL" selected>Фикс = (VAL)</option>
+                      <option value="UB">Лимит ≤ (UB)</option>
+                      <option value="LB">Минимум ≥ (LB)</option>
+                    </select>
+                    <button
+                      id="btn-hc-clear-overrides"
+                      class="btn btn-outline small"
+                      title="Очистить все ручные правки ячеек"
+                    >
+                      Сброс правок
+                    </button>
+                  </div>
+                </div>
                 <div class="table-wrap" style="max-height: 240px">
                   <table class="grid-table">
                     <thead id="hc-cells-head"></thead>
@@ -3020,6 +3085,42 @@ SELECT id, sku, family, base_duration_min, due_min, priority_weight, allowed_mac
             <tbody id="dq-issues-tbody"></tbody>
           </table>
         </div>
+      </div>
+    </div>
+
+    <!-- Командная палитра (Ctrl+K / Cmd+K) -->
+    <div id="cmd-palette-modal" class="modal-backdrop hidden">
+      <div class="modal-card" style="max-width: 620px; width: 92%">
+        <div
+          style="
+            display: flex;
+            gap: 8px;
+            align-items: center;
+            border-bottom: 1px solid var(--border);
+            padding-bottom: 8px;
+            margin-bottom: 8px;
+          "
+        >
+          <span class="mono muted">⌘K</span>
+          <input
+            id="cmd-palette-input"
+            type="text"
+            class="ctrl-input"
+            style="flex: 1"
+            placeholder="Поиск вкладок, моделей, кубов, датасетов или действий..."
+          />
+          <button id="btn-close-cmd" class="btn btn-outline small">Esc</button>
+        </div>
+        <div
+          id="cmd-palette-list"
+          style="
+            max-height: 320px;
+            overflow: auto;
+            display: flex;
+            flex-direction: column;
+            gap: 4px;
+          "
+        ></div>
       </div>
     </div>
 
