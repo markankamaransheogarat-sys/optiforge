@@ -22,7 +22,7 @@ from fastapi import (
     WebSocket,
     WebSocketDisconnect,
 )
-from fastapi.responses import HTMLResponse, PlainTextResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from app.api.jobs import OptimizationJobManager, execute_optimization_sync
@@ -311,7 +311,7 @@ async def paste_dataset(req: PasteTableRequest, request: Request) -> ProblemData
     try:
         ds = parse_pasted_table(req.raw_text, dataset_name=req.name)
         compile_problem(ds)
-        saved = repo.save_dataset(ds)
+        saved = repo.save_dataset(ds, workspace_id=_workspace_id(request))
         repo.record_script_log(
             script_code="IMP_CLIPBOARD",
             script_name="Импорт из буфера Excel (Ctrl+V)",
@@ -351,7 +351,7 @@ async def upload_dataset(
     try:
         ds = parse_spreadsheet_upload(file.filename or "upload.csv", content, dataset_name=name)
         compile_problem(ds)
-        saved = repo.save_dataset(ds)
+        saved = repo.save_dataset(ds, workspace_id=_workspace_id(request))
         repo.record_script_log(
             script_code="IMP_FILE",
             script_name=f"Импорт файла ({file.filename})",
@@ -422,7 +422,7 @@ async def commit_import(
             schedule_start_iso=spec.get("schedule_start_iso") or None,
         )
         compile_problem(ds)
-        saved = repo.save_dataset(ds)
+        saved = repo.save_dataset(ds, workspace_id=_workspace_id(request))
         repo.record_script_log(
             script_code="IMP_MAPPED",
             script_name=f"Импорт по маппингу ({file.filename})",
@@ -494,15 +494,15 @@ async def download_blank_template() -> Response:
 
 
 @router.get("/templates/hard_cable_plant.xlsx")
-async def download_hard_cable_plant() -> Response:
+async def download_hard_cable_plant() -> FileResponse:
     """Download the 4-stage (180 ops, 14 lines, 100 setups, 3 BOM materials) Cable Plant stress-test XLSX."""
     sample_path = (
         Path(__file__).resolve().parent.parent.parent / "samples" / "hard_cable_plant.xlsx"
     )
-    return Response(
-        content=sample_path.read_bytes(),
+    return FileResponse(
+        path=sample_path,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        headers={"Content-Disposition": 'attachment; filename="hard_cable_plant.xlsx"'},
+        filename="hard_cable_plant.xlsx",
     )
 
 
@@ -512,7 +512,7 @@ async def load_reference_template(template_id: str, request: Request) -> Problem
     _, repo, _, _ = _deps(request)
     ds = get_preset_dataset(template_id)
     compile_problem(ds)
-    return repo.save_dataset(ds)
+    return repo.save_dataset(ds, workspace_id=_workspace_id(request))
 
 
 @router.get("/datasets/{dataset_id}/template.xlsx")
@@ -623,7 +623,10 @@ async def train_neural(req: NeuralTrainRequest, request: Request) -> dict[str, A
     """Trigger self-supervised imitation training on elite ALNS solutions."""
     settings, repo, policy, _ = _deps(request)
     extra = (
-        [repo.get_dataset(d.id) for d in repo.list_datasets()[:4]]
+        [
+            repo.get_dataset(d.id)
+            for d in repo.list_datasets(workspace_id=_workspace_id(request))[:4]
+        ]
         if req.include_stored_datasets
         else None
     )
@@ -777,7 +780,7 @@ async def sql_import(req: SqlConnectorRequest, request: Request) -> ProblemDatas
             mapping=req.mapping,
         )
         compile_problem(ds)
-        saved = repo.save_dataset(ds)
+        saved = repo.save_dataset(ds, workspace_id=_workspace_id(request))
         repo.record_script_log(
             script_code=f"IMP_{req.engine.upper()}",
             script_name=f"Импорт из {req.engine.upper()} (OLTP)",
@@ -836,7 +839,7 @@ async def http_import(req: HttpConnectorRequest, request: Request) -> ProblemDat
             mapping=req.mapping,
         )
         compile_problem(ds)
-        saved = repo.save_dataset(ds)
+        saved = repo.save_dataset(ds, workspace_id=_workspace_id(request))
         repo.record_script_log(
             script_code="IMP_REST",
             script_name="Импорт из внешнего REST API",

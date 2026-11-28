@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import logging
 import time
+
+from pydantic import ValidationError
 
 from app.domain.errors import DatasetValidationError
 from app.storage.repository import OptiForgeRepository
@@ -19,6 +22,8 @@ from app.universal.models import (
 )
 from app.universal.solver import solve_universal_model
 from app.universal.templates import list_universal_templates
+
+logger = logging.getLogger(__name__)
 
 
 def default_ibp_links() -> list[IBPLinkRule]:
@@ -83,8 +88,8 @@ def get_persisted_ibp_links(
     if isinstance(raw, list) and raw:
         try:
             return [IBPLinkRule.model_validate(item) for item in raw]
-        except Exception:
-            pass
+        except (ValidationError, TypeError, ValueError) as exc:
+            logger.warning("Failed to parse persisted IBP links; reverting to defaults: %s", exc)
     return default_ibp_links()
 
 

@@ -238,10 +238,19 @@ def test_real_browser_e2e_cockpit_universal_bom_blackouts_gantt(tmp_path: Path) 
             page.press("#cmd-palette-input", "Enter")
             page.wait_for_selector("#sheet-gantt.active", timeout=5000)
 
-            # 4) Verify D01.01 audit logs populated
+            # 4) Verify D01.01 audit logs populated & responsive layout has zero desktop/mobile overflow
             page.click('.wb-tab[data-sheet="d01"]')
             page.wait_for_selector("#script-logs-tbody tr", timeout=5000)
             assert page.locator("#script-logs-tbody tr").count() >= 3
+
+            assert not page.evaluate(
+                "document.documentElement.scrollWidth > document.documentElement.clientWidth"
+            )
+            page.set_viewport_size({"width": 390, "height": 844})
+            page.click('.wb-tab[data-sheet="cockpit"]')
+            assert not page.evaluate(
+                "document.documentElement.scrollWidth > document.documentElement.clientWidth"
+            )
 
             browser.close()
     finally:

@@ -176,3 +176,19 @@ def test_universal_business_monte_carlo_var(tmp_path: Path) -> None:
         assert data["feasible_count"] == 30
         assert data["p5_objective"] <= data["p50_median"] <= data["p95_objective"]
         assert sum(b["count"] for b in data["histogram"]) == 30
+
+
+def test_import_and_template_workspace_isolation(tmp_path: Path) -> None:
+    with _make_client(tmp_path) as client:
+        tmpls = client.get("/api/templates").json()
+        assert len(tmpls) >= 1
+        r_tmpl = client.post(
+            f"/api/templates/{tmpls[0]['id']}/load",
+            headers={"X-Workspace-Id": "plant_b"},
+        )
+        assert r_tmpl.status_code == 200, r_tmpl.text
+
+        ds_b = client.get("/api/datasets", headers={"X-Workspace-Id": "plant_b"}).json()
+        ds_def = client.get("/api/datasets", headers={"X-Workspace-Id": "default"}).json()
+        assert len(ds_b) == 1
+        assert len(ds_def) == 0

@@ -66,20 +66,35 @@ body {
   background: var(--header-bg);
   color: #f8fafc;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  padding: 0 18px;
-  height: 40px;
+  padding: 5px 14px;
+  min-height: 40px;
+  gap: 6px 12px;
   border-bottom: 1px solid #1f242d;
   position: sticky;
   top: 0;
   z-index: 50;
+  max-width: 100%;
 }
 
 .sysbar-left {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 18px;
+  gap: 8px 14px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.sysbar-right {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .brand-box {
@@ -94,8 +109,11 @@ body {
 
 .menu-items {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 2px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .menu-trigger {
@@ -192,6 +210,12 @@ body {
   align-items: flex-end;
   justify-content: space-between;
   gap: 14px;
+  max-width: 100%;
+}
+
+.toolbar-left {
+  min-width: 0;
+  max-width: 100%;
 }
 
 .model-title {
@@ -210,12 +234,16 @@ body {
   flex-wrap: wrap;
   align-items: flex-end;
   gap: 8px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .ctrl-grp {
   display: flex;
   flex-direction: column;
   gap: 3px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .ctrl-grp label {
@@ -359,16 +387,20 @@ input[type="range"] {
 .workspace {
   padding: 16px 18px 66px;
   max-width: 1600px;
+  width: 100%;
   margin: 0 auto;
   display: flex;
   flex-direction: column;
   gap: 14px;
+  min-width: 0;
 }
 
 .sheet-panel {
   display: none;
   flex-direction: column;
   gap: 14px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .sheet-panel.active {
@@ -381,6 +413,8 @@ input[type="range"] {
   border-radius: 6px;
   padding: 14px 16px;
   box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+  min-width: 0;
+  max-width: 100%;
 }
 
 .card-head {
@@ -564,7 +598,7 @@ input[type="range"] {
 
 @media (max-width: 1120px) {
   .d01-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 
@@ -651,6 +685,8 @@ input[type="range"] {
 
 /* Плотные корпоративные таблицы */
 .table-wrap {
+  width: 100%;
+  max-width: 100%;
   overflow: auto;
   border: 1px solid var(--border);
   border-radius: 4px;
@@ -728,6 +764,14 @@ input[type="range"] {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 14px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.two-col > *,
+.d01-grid > * {
+  min-width: 0;
+  max-width: 100%;
 }
 
 @media (max-width: 1050px) {
@@ -735,7 +779,25 @@ input[type="range"] {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
   .two-col {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 900px) {
+  .mapper-grid-3,
+  .mapper-cols-grid,
+  .llm-settings-grid {
+    grid-template-columns: minmax(0, 1fr) !important;
+  }
+  .mini-kpis {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .weights-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .ctrl-select,
+  .ctrl-input {
+    max-width: 100%;
   }
 }
 

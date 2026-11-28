@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import logging
 import re
 from datetime import UTC, datetime
 
 import httpx
+from pydantic import ValidationError
 
 from app.domain.models import OptimizationResult
 from app.integrations.connectors import validate_http_url
@@ -22,6 +24,8 @@ from app.universal.models import (
     UniversalSolveResult,
 )
 from app.universal.templates import list_universal_templates
+
+logger = logging.getLogger(__name__)
 
 DOMAIN_LABELS: dict[str, str] = {
     "production": "Производство и Цепи (APS)",
@@ -407,8 +411,9 @@ def build_model_from_prompt(
             try:
                 model = UniversalModel.model_validate_json(cleaned)
                 return model, "external_llm"
-            except Exception:
-                pass  # Safely fall back to autonomous semantic model builder
+            except (ValidationError, ValueError) as exc:
+                # Safely fall back to autonomous semantic model builder
+                logger.warning("External LLM JSON invalid; using autonomous compiler: %s", exc)
 
     # 1.5 Autonomous NLP-to-MILP Mathematical Formula Compiler (Zero API keys!)
     from app.universal.nl_compiler import compile_natural_language_model

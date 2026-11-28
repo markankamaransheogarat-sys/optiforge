@@ -209,11 +209,11 @@
       <div class="toolbar-controls">
         <div class="ctrl-grp">
           <label for="dataset-select">Активная модель</label>
-          <div style="display: flex; gap: 4px">
+          <div style="display: flex; gap: 4px; max-width: 100%; min-width: 0">
             <select
               id="dataset-select"
               class="ctrl-select"
-              style="min-width: 220px"
+              style="min-width: 0; max-width: 100%; flex: 1"
             ></select>
             <button
               id="btn-delete-dataset"
@@ -391,11 +391,18 @@
                 </p>
               </div>
             </div>
-            <div style="display: flex; gap: 8px; margin-bottom: 10px">
+            <div
+              style="
+                display: flex;
+                gap: 8px;
+                flex-wrap: wrap;
+                margin-bottom: 10px;
+              "
+            >
               <input
                 id="ai-prompt-input"
                 class="ctrl-input"
-                style="flex: 1"
+                style="flex: 1; min-width: 220px"
                 type="text"
                 placeholder="Опишите задачу: напр. «Распределить 140 вагонов по 3 маршрутам при лимите депо 100» или «Закрыть кассовый разрыв М1-М3»"
               />
@@ -512,11 +519,13 @@
                 display: flex;
                 justify-content: space-between;
                 align-items: center;
+                flex-wrap: wrap;
+                gap: 6px;
                 margin-bottom: 6px;
               "
             >
               <strong>Редактор межмодельных связей IBP-каскада</strong>
-              <div style="display: flex; gap: 6px">
+              <div style="display: flex; gap: 6px; flex-wrap: wrap">
                 <button id="btn-ibp-add-link" class="btn btn-outline small">
                   + Добавить связь
                 </button>
