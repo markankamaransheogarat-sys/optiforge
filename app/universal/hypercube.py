@@ -101,6 +101,9 @@ class HypercubeModel(BaseModel):
     sense: Literal["maximize", "minimize"] = "maximize"
     periods: list[str] = Field(default_factory=lambda: ["M1", "M2", "M3", "M4", "M5", "M6"])
     period_parents: dict[str, str] = Field(default_factory=dict)
+    base_currency: str = Field(default="RUB", max_length=8)
+    currency_dimension_id: str | None = None
+    fx_rates: dict[str, dict[str, float]] = Field(default_factory=dict)
     dimensions: list[DimensionSpec] = Field(default_factory=list)
     active_subsets: dict[str, str] = Field(default_factory=dict)
     measures: list[CubeMeasureSpec] = Field(..., min_length=1)
@@ -135,6 +138,8 @@ class HypercubeSolveResponse(BaseModel):
     periods: list[str]
     slices: list[str]
     period_totals: list[dict[str, float | str]]
+    base_currency: str = "RUB"
+    fx_converted_totals: list[dict[str, float | str]] = Field(default_factory=list)
     time_rollups: list[dict[str, float | str]] = Field(default_factory=list)
     hierarchy_rollups: list[dict[str, float | str]] = Field(default_factory=list)
     dca_matrix: dict[str, Literal["WRITE", "READ", "HIDDEN"]] = Field(default_factory=dict)
@@ -474,6 +479,20 @@ def compile_and_solve_hypercube(cube: HypercubeModel) -> HypercubeSolveResponse:
             grid[s_key][t_idx] = row_vals
 
     # Pass 2: evaluate Optimacros-style multi-dimensional & time formulas chronologically
+    cur_dim_idx = next(
+        (i for i, d in enumerate(cube.dimensions) if d.id == cube.currency_dimension_id),
+        None,
+    )
+    slice_currency_map: dict[str, str] = {}
+    for s_key in slices:
+        cur_code = cube.base_currency
+        parts = s_key.split("|")
+        if cur_dim_idx is not None and cur_dim_idx < len(parts):
+            cur_code = parts[cur_dim_idx]
+        elif "currency" in props_by_slice[s_key]:
+            cur_code = str(props_by_slice[s_key]["currency"])
+        slice_currency_map[s_key] = cur_code.upper()
+
     for t_idx in range(len(cube.periods)):
         rows_at_t = [grid[sk][t_idx] for sk in slices]
         for s_key in slices:
@@ -488,6 +507,8 @@ def compile_and_solve_hypercube(cube: HypercubeModel) -> HypercubeSolveResponse:
                         series_by_period=grid[s_key],
                         all_slice_rows=rows_at_t,
                         slice_props=props_by_slice[s_key],
+                        fx_rates=cube.fx_rates,
+                        slice_currency=slice_currency_map[s_key],
                     )
                     row_vals[fm.id] = round(val, 4)
                 else:
@@ -519,11 +540,26 @@ def compile_and_solve_hypercube(cube: HypercubeModel) -> HypercubeSolveResponse:
             )
 
     period_totals: list[dict[str, float | str]] = []
+    fx_converted_totals: list[dict[str, float | str]] = []
     for t_idx, per in enumerate(cube.periods):
         rec: dict[str, float | str] = {"period": per}
         for m in cube.measures:
             rec[m.id] = _aggregate_series(period_buckets[t_idx][m.id], m.summary_method)
         period_totals.append(rec)
+        if cube.fx_rates:
+            fx_rec: dict[str, float | str] = {"period": per, "currency": cube.base_currency}
+            for m in cube.measures:
+                conv_vals: list[float] = []
+                for s_key in slices:
+                    cur = slice_currency_map[s_key]
+                    rate = (
+                        cube.fx_rates[cur].get(per, cube.fx_rates[cur].get("default", 1.0))
+                        if cur in cube.fx_rates and cur != cube.base_currency.upper()
+                        else 1.0
+                    )
+                    conv_vals.append(grid[s_key][t_idx].get(m.id, 0.0) * rate)
+                fx_rec[m.id] = _aggregate_series(conv_vals, m.summary_method)
+            fx_converted_totals.append(fx_rec)
 
     # Multi-level Time Scale Rollup (Months -> Quarters -> Year) using Blueprint summary_method
     p_parents = _infer_period_parents(cube.periods, cube.period_parents)
@@ -589,6 +625,8 @@ def compile_and_solve_hypercube(cube: HypercubeModel) -> HypercubeSolveResponse:
         periods=cube.periods,
         slices=slices,
         period_totals=period_totals,
+        base_currency=cube.base_currency,
+        fx_converted_totals=fx_converted_totals,
         time_rollups=time_rollups,
         hierarchy_rollups=hierarchy_rollups,
         dca_matrix=dca_matrix,

@@ -239,6 +239,18 @@ class OptiForgeRepository:
                     last_summary TEXT NOT NULL DEFAULT '',
                     updated_at TEXT NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS api_keys (
+                    key_id TEXT PRIMARY KEY,
+                    workspace_id TEXT NOT NULL DEFAULT 'default',
+                    name TEXT NOT NULL,
+                    key_prefix TEXT NOT NULL,
+                    key_hash TEXT NOT NULL,
+                    role TEXT NOT NULL DEFAULT 'analyst',
+                    created_by TEXT NOT NULL DEFAULT 'director',
+                    created_at TEXT NOT NULL,
+                    revoked INTEGER NOT NULL DEFAULT 0
+                );
                 """
             )
             # Idempotent multi-tenant workspace column migrations for existing databases
@@ -1533,6 +1545,118 @@ class OptiForgeRepository:
                 (status, summary, now, process_id),
             )
 
+    def create_api_key(
+        self,
+        name: str,
+        *,
+        workspace_id: str = "default",
+        role: str = "analyst",
+        actor: str = "director",
+    ) -> dict[str, object]:
+        """Issue a workspace-scoped revocable Service API key (returned in plaintext once)."""
+        if role not in ("director", "analyst", "viewer"):
+            raise DatasetValidationError(f"Некорректная роль ключа: '{role}'")
+        key_id = f"key-{uuid.uuid4().hex[:8]}"
+        raw_secret = f"ofk_{secrets.token_urlsafe(24)}"
+        prefix = raw_secret[:12]
+        digest = hashlib.sha256(raw_secret.encode("utf-8")).hexdigest()
+        now = datetime.now(UTC).isoformat()
+        with self._conn() as conn:
+            conn.execute(
+                """
+                INSERT INTO api_keys
+                (key_id, workspace_id, name, key_prefix, key_hash, role, created_by, created_at, revoked)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0)
+                """,
+                (key_id, workspace_id, name, prefix, digest, role, actor, now),
+            )
+            conn.execute(
+                """
+                INSERT INTO audit_trail (workspace_id, entity_type, entity_id, actor, action, field, old_value, new_value, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    workspace_id,
+                    "api_key",
+                    key_id,
+                    actor,
+                    "ISSUE_API_KEY",
+                    name,
+                    "—",
+                    f"{prefix}... [{role}]",
+                    now,
+                ),
+            )
+        return {
+            "key_id": key_id,
+            "name": name,
+            "workspace_id": workspace_id,
+            "role": role,
+            "key_prefix": prefix,
+            "secret_key": raw_secret,
+            "created_at": now,
+        }
+
+    def list_api_keys(self, workspace_id: str = "default") -> list[dict[str, object]]:
+        """List non-sensitive metadata for workspace Service API keys."""
+        with self._conn() as conn:
+            rows = conn.execute(
+                """
+                SELECT key_id, workspace_id, name, key_prefix, role, created_by, created_at, revoked
+                FROM api_keys
+                WHERE workspace_id = ?
+                ORDER BY created_at DESC
+                """,
+                (workspace_id,),
+            ).fetchall()
+        return [{**dict(r), "revoked": bool(r["revoked"])} for r in rows]
+
+    def verify_api_key(self, raw_key: str) -> tuple[str, str, str, str] | None:
+        """Verify an 'ofk_...' Service API key; returns (key_id, name, workspace_id, role) or None."""
+        digest = hashlib.sha256(raw_key.encode("utf-8")).hexdigest()
+        with self._conn() as conn:
+            row = conn.execute(
+                """
+                SELECT key_id, name, workspace_id, role, key_hash, revoked
+                FROM api_keys
+                WHERE key_hash = ?
+                """,
+                (digest,),
+            ).fetchone()
+        if row is None or bool(row["revoked"]):
+            return None
+        if not hmac.compare_digest(row["key_hash"], digest):
+            return None
+        return str(row["key_id"]), str(row["name"]), str(row["workspace_id"]), str(row["role"])
+
+    def revoke_api_key(self, key_id: str, *, actor: str = "director") -> None:
+        """Revoke an existing Service API key immediately."""
+        now = datetime.now(UTC).isoformat()
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT workspace_id, name FROM api_keys WHERE key_id = ?", (key_id,)
+            ).fetchone()
+            if row is None:
+                raise ResourceNotFoundError(f"API-ключ '{key_id}' не найден")
+            conn.execute("UPDATE api_keys SET revoked = 1 WHERE key_id = ?", (key_id,))
+            conn.execute(
+                """
+                INSERT INTO audit_trail (workspace_id, entity_type, entity_id, actor, action, field, old_value, new_value, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    row["workspace_id"],
+                    "api_key",
+                    key_id,
+                    actor,
+                    "REVOKE_API_KEY",
+                    row["name"],
+                    "ACTIVE",
+                    "REVOKED",
+                    now,
+                ),
+            )
+
     @staticmethod
     def get_postgres_migration_ddl() -> str:
         """Return PostgreSQL production SaaS migration DDL equivalent for OptiForge schema."""
@@ -1547,5 +1671,6 @@ class OptiForgeRepository:
             "CREATE TABLE IF NOT EXISTS sync_pipelines (id VARCHAR(64) PRIMARY KEY, workspace_id VARCHAR(64) NOT NULL DEFAULT 'default', name TEXT NOT NULL, payload_json JSONB NOT NULL, last_run_at TIMESTAMPTZ, last_status VARCHAR(32) NOT NULL DEFAULT 'IDLE', last_summary TEXT NOT NULL DEFAULT '', created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW());\n"
             "CREATE TABLE IF NOT EXISTS ux_dashboards (id VARCHAR(64) PRIMARY KEY, workspace_id VARCHAR(64) NOT NULL DEFAULT 'default', name TEXT NOT NULL, payload_json JSONB NOT NULL, updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW());\n"
             "CREATE TABLE IF NOT EXISTS process_chains (id VARCHAR(64) PRIMARY KEY, workspace_id VARCHAR(64) NOT NULL DEFAULT 'default', name TEXT NOT NULL, payload_json JSONB NOT NULL, last_status VARCHAR(32) NOT NULL DEFAULT 'IDLE', last_summary TEXT NOT NULL DEFAULT '', updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW());\n"
+            "CREATE TABLE IF NOT EXISTS api_keys (key_id VARCHAR(64) PRIMARY KEY, workspace_id VARCHAR(64) NOT NULL DEFAULT 'default', name TEXT NOT NULL, key_prefix VARCHAR(32) NOT NULL, key_hash VARCHAR(128) NOT NULL, role VARCHAR(32) NOT NULL, created_by VARCHAR(128) NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), revoked BOOLEAN NOT NULL DEFAULT FALSE);\n"
             "CREATE TABLE IF NOT EXISTS audit_trail (id BIGSERIAL PRIMARY KEY, workspace_id VARCHAR(64) NOT NULL DEFAULT 'default', entity_type VARCHAR(32) NOT NULL, entity_id VARCHAR(64) NOT NULL, actor VARCHAR(128) NOT NULL, action VARCHAR(32) NOT NULL, field TEXT NOT NULL DEFAULT '', old_value TEXT NOT NULL DEFAULT '', new_value TEXT NOT NULL DEFAULT '', created_at TIMESTAMPTZ NOT NULL DEFAULT NOW());"
         )

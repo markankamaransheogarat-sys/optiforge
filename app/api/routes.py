@@ -41,6 +41,11 @@ from app.domain.models import (
 )
 from app.engine.compiled import compile_problem
 from app.engine.dq_firewall import DataQualityReport, audit_dataset_quality, autofix_dataset_quality
+from app.engine.fpa_bridge import (
+    ApsToFpaSyncRequest,
+    ApsToFpaSyncResponse,
+    sync_aps_schedule_to_fpa,
+)
 from app.engine.montecarlo import run_monte_carlo_stress_test
 from app.engine.neural import NeuroSchedulePolicy, train_neural_policy
 from app.engine.pareto import ParetoFrontierResponse, compute_pareto_frontier
@@ -194,6 +199,18 @@ async def _verify_api_token(request: Request) -> None:
         if parsed is None:
             raise HTTPException(status_code=401, detail="Недействительная или просроченная сессия")
         actor_user, actor_role = parsed
+    elif supplied and supplied.startswith("ofk_"):
+        repo_inst = getattr(request.app.state, "repo", None)
+        verified = repo_inst.verify_api_key(supplied) if repo_inst is not None else None
+        if verified is None:
+            raise HTTPException(status_code=401, detail="Недействительный или отозванный API-ключ")
+        _, k_name, k_ws, k_role = verified
+        if k_ws != "*" and _workspace_id(request) != k_ws:
+            raise HTTPException(
+                status_code=403,
+                detail=f"API-ключ '{k_name}' ограничен контуром '{k_ws}'",
+            )
+        actor_user, actor_role = f"apikey:{k_name}", k_role
     elif supplied and settings.api_token and hmac.compare_digest(supplied, settings.api_token):
         actor_user, actor_role = "api-admin", "director"
     elif settings.sso_trusted_header and request.headers.get(settings.sso_trusted_header):
@@ -2176,6 +2193,140 @@ async def run_ux_process_endpoint(process_id: str, request: Request) -> ProcessE
     return rep
 
 
+# --- Pillar 9: Service API Keys, Closed-Loop APS->FP&A Bridge & Prometheus /metrics ---
+
+
+class ApiKeyCreateRequest(BaseModel):
+    """Issue a workspace-scoped revocable Service API key."""
+
+    name: str = Field(..., min_length=1, max_length=80)
+    role: str = Field(default="analyst", pattern="^(director|analyst|viewer)$")
+
+
+@router.get("/auth/api-keys")
+async def list_service_api_keys(request: Request) -> list[dict[str, Any]]:
+    """List Service API key metadata for active workspace."""
+    _, repo, _, _ = _deps(request)
+    return repo.list_api_keys(workspace_id=_workspace_id(request))
+
+
+@router.post("/auth/api-keys")
+async def issue_service_api_key(req: ApiKeyCreateRequest, request: Request) -> dict[str, Any]:
+    """Issue a new revocable Service API key scoped to active workspace (director only)."""
+    if getattr(request.state, "actor_role", "director") != "director":
+        raise HTTPException(status_code=403, detail="Выпускать API-ключи может только 'director'")
+    _, repo, _, _ = _deps(request)
+    actor = getattr(request.state, "actor_username", "director")
+    return repo.create_api_key(
+        req.name,
+        workspace_id=_workspace_id(request),
+        role=req.role,
+        actor=actor,
+    )
+
+
+@router.delete("/auth/api-keys/{key_id}")
+async def revoke_service_api_key(key_id: str, request: Request) -> dict[str, str]:
+    """Revoke a Service API key immediately (director only)."""
+    if getattr(request.state, "actor_role", "director") != "director":
+        raise HTTPException(status_code=403, detail="Отзывать API-ключи может только 'director'")
+    _, repo, _, _ = _deps(request)
+    actor = getattr(request.state, "actor_username", "director")
+    repo.revoke_api_key(key_id, actor=actor)
+    return {"revoked": key_id}
+
+
+@router.post("/schedule/{dataset_id}/sync-to-fpa")
+async def sync_aps_to_fpa_endpoint(
+    dataset_id: str,
+    request: Request,
+    req: ApsToFpaSyncRequest | None = None,
+) -> ApsToFpaSyncResponse:
+    """Push APS shop-floor economics (opex, setup, overtime, spoilage, procurement) into FP&A Hypercube."""
+    _, repo, _, _ = _deps(request)
+    ws = _workspace_id(request)
+    actor = getattr(request.state, "actor_username", "planner@optiforge.local")
+    ds = repo.get_dataset(dataset_id)
+    run_res = None
+    if req and req.run_id:
+        run_res = repo.get_run(req.run_id)
+    else:
+        runs = repo.list_runs(dataset_id, limit=1)
+        if runs:
+            run_res = repo.get_run(runs[0]["run_id"])
+
+    out = sync_aps_schedule_to_fpa(ds, run_res, repo, req=req, workspace_id=ws, actor=actor)
+    repo.record_script_log(
+        script_code="APS_TO_FPA",
+        script_name=f"Передача экономики цеха -> FP&A ({out.cube_name})",
+        category="calc",
+        status="OK",
+        duration_sec=out.cube_result.runtime_sec,
+        rows_processed=len(out.cube_result.cells),
+        dataset_id=dataset_id,
+        username=actor,
+        summary=f"Выручка {out.total_aps_revenue_rub:,.0f} ₽ | Затраты {out.total_aps_cost_rub:,.0f} ₽ | EBITDA {out.net_aps_ebitda_rub:,.0f} ₽",
+    )
+    await _event_bus(request).broadcast(
+        ws,
+        "hypercube_saved",
+        {
+            "cube_id": out.cube_id,
+            "name": out.cube_name,
+            "version_num": 1,
+            "actor": actor,
+        },
+    )
+    return out
+
+
+@ws_router.get("/metrics", include_in_schema=False)
+async def prometheus_metrics_endpoint(request: Request) -> PlainTextResponse:
+    """Expose Prometheus / OpenMetrics telemetry for Grafana and Kubernetes scraping."""
+    import asyncio
+
+    settings = request.app.state.settings
+    repo = request.app.state.repo
+    job_mgr = request.app.state.job_manager
+    bus = _event_bus(request)
+
+    http_total = getattr(request.app.state, "http_requests_total", 0)
+    ds_count = len(repo.list_datasets())
+    univ_count = len(repo.list_universal_models())
+    hc_count = len(repo.list_hypercubes())
+    db_bytes = (
+        await asyncio.to_thread(lambda: settings.db_path.stat().st_size)
+        if settings.db_path.exists()
+        else 0
+    )
+    lines = [
+        "# HELP optiforge_http_requests_total Total HTTP requests handled.",
+        "# TYPE optiforge_http_requests_total counter",
+        f"optiforge_http_requests_total {http_total}",
+        "# HELP optiforge_datasets_total Stored APS datasets across workspaces.",
+        "# TYPE optiforge_datasets_total gauge",
+        f"optiforge_datasets_total {ds_count}",
+        "# HELP optiforge_universal_models_total Stored Universal MILP/LP models.",
+        "# TYPE optiforge_universal_models_total gauge",
+        f"optiforge_universal_models_total {univ_count}",
+        "# HELP optiforge_hypercubes_total Stored N-D Hypercubes.",
+        "# TYPE optiforge_hypercubes_total gauge",
+        f"optiforge_hypercubes_total {hc_count}",
+        "# HELP optiforge_sqlite_db_bytes SQLite database size in bytes.",
+        "# TYPE optiforge_sqlite_db_bytes gauge",
+        f"optiforge_sqlite_db_bytes {db_bytes}",
+        "# HELP optiforge_active_aps_jobs Active/cached APS optimization jobs.",
+        "# TYPE optiforge_active_aps_jobs gauge",
+        f"optiforge_active_aps_jobs {len(job_mgr.jobs)}",
+        "# HELP optiforge_ws_peers_default Connected WebSocket peers in default workspace.",
+        "# TYPE optiforge_ws_peers_default gauge",
+        f"optiforge_ws_peers_default {bus.presence_count('default')}",
+    ]
+    return PlainTextResponse(
+        "\n".join(lines) + "\n", media_type="text/plain; version=0.0.4; charset=utf-8"
+    )
+
+
 @ws_router.websocket("/ws/workspace")
 async def workspace_realtime_ws(
     websocket: WebSocket,
@@ -2193,7 +2344,14 @@ async def workspace_realtime_ws(
         is_api_tok = bool(
             settings.api_token and token and hmac.compare_digest(token, settings.api_token)
         )
-        if not (is_session or is_api_tok):
+        repo_inst = getattr(websocket.app.state, "repo", None)
+        is_svc_key = bool(
+            token.startswith("ofk_")
+            and repo_inst is not None
+            and (v := repo_inst.verify_api_key(token)) is not None
+            and v[2] in ("*", clean_ws)
+        )
+        if not (is_session or is_api_tok or is_svc_key):
             await websocket.close(code=4401)
             return
 

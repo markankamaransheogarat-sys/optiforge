@@ -174,6 +174,8 @@ def test_real_browser_e2e_cockpit_universal_bom_blackouts_gantt(tmp_path: Path) 
             page.wait_for_selector("#gantt-move-bar:not(.hidden)", timeout=5000)
             page.click("#btn-gantt-mv-apply")
             page.wait_for_timeout(500)
+            page.click("#btn-gantt-sync-fpa")
+            page.wait_for_timeout(500)
 
             # 3b) MultiCube Hierarchical Pivot grouping & Hide Empty toggle
             page.click('.wb-tab[data-sheet="multicube"]')
@@ -251,9 +253,11 @@ def test_real_browser_e2e_cockpit_universal_bom_blackouts_gantt(tmp_path: Path) 
             page.click('.wb-tab[data-sheet="ux"]')
             page.wait_for_selector("#ux-widgets-canvas", timeout=5000)
             w_before = page.locator("#ux-widgets-canvas > div").count()
-            page.fill("#ux-widget-title", "KPI из E2E")
+            page.select_option("#ux-widget-kind", "chart_trend")
+            page.fill("#ux-widget-title", "Тренд куба SVG")
             page.click("#btn-ux-add-widget")
             assert page.locator("#ux-widgets-canvas > div").count() == w_before + 1
+            assert page.locator("#ux-widgets-canvas svg rect").count() >= 3
             page.click("#btn-ux-save-dash")
             page.click("#btn-ux-run-proc")
             page.wait_for_selector("#ux-proc-report:not(.hidden)", timeout=10000)

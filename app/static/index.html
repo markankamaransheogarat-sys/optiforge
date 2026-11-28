@@ -1321,6 +1321,13 @@
               <button id="btn-run-montecarlo" class="btn btn-charcoal small">
                 🎲 Стресс-тест Монте-Карло (P95)
               </button>
+              <button
+                id="btn-gantt-sync-fpa"
+                class="btn btn-primary small"
+                title="Передать затраты и выручку Ганта напрямую в FP&A гиперкуб БДДС"
+              >
+                💰 В FP&amp;A куб
+              </button>
               <select id="gantt-family-filter" class="ctrl-select small">
                 <option value="ALL">Все семейства</option>
               </select>
@@ -2218,6 +2225,8 @@
                       <th>Название</th>
                       <th>Элементы (через запятую)</th>
                       <th>Иерархия групп (JSON)</th>
+                      <th>Свойства JSON</th>
+                      <th>Сабсеты JSON</th>
                       <th></th>
                     </tr>
                   </thead>
@@ -2620,6 +2629,7 @@
               <select id="ux-widget-kind" class="ctrl-select small">
                 <option value="kpi_card">KPI-карточка куба</option>
                 <option value="hypercube_table">Таблица гиперкуба</option>
+                <option value="chart_trend">График тренда куба (SVG)</option>
                 <option value="bottlenecks">Топ узких горлышек</option>
                 <option value="action_button">Кнопка процесса</option>
               </select>
@@ -2679,6 +2689,9 @@
                 <option value="run_ibp_cascade">2. IBP-каскад холдинга</option>
                 <option value="solve_hypercube">3. Пересчёт гиперкуба</option>
                 <option value="run_erp_pipeline">4. ERP Sync Write-Back</option>
+                <option value="sync_aps_to_fpa">
+                  5. Передача Ганта Цеха в FP&amp;A куб
+                </option>
               </select>
               <button id="btn-ux-add-step" class="btn btn-outline small">
                 + Шаг
@@ -3072,6 +3085,44 @@ SELECT id, sku, family, base_duration_min, due_min, priority_weight, allowed_mac
               Применить токен
             </button>
           </div>
+        </div>
+        <div
+          style="
+            border-top: 1px solid var(--border);
+            padding-top: 10px;
+            margin-top: 10px;
+          "
+        >
+          <strong style="font-size: 12px"
+            >🔑 Service API Keys для 1C / Airflow / SDK (в активном
+            контуре)</strong
+          >
+          <div style="display: flex; gap: 6px; margin: 6px 0; flex-wrap: wrap">
+            <input
+              id="api-key-name"
+              class="ctrl-input small"
+              style="flex: 1; min-width: 160px"
+              placeholder="Название (напр. 1C-Airflow)"
+            />
+            <button id="btn-api-key-create" class="btn btn-primary small">
+              Выпустить ключ
+            </button>
+          </div>
+          <div
+            id="api-key-secret-box"
+            class="ai-brief-box hidden mono"
+            style="font-size: 11px; margin-bottom: 6px"
+          ></div>
+          <div
+            id="api-keys-list"
+            style="
+              display: flex;
+              flex-direction: column;
+              gap: 4px;
+              max-height: 110px;
+              overflow: auto;
+            "
+          ></div>
         </div>
       </div>
     </div>

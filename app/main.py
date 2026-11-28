@@ -45,6 +45,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.policy = policy
         app.state.job_manager = job_manager
         app.state.event_bus = WorkspaceEventBus()
+        app.state.http_requests_total = 0
 
         from app.integrations.pipelines import run_scheduler_loop
 
@@ -66,6 +67,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         ),
         lifespan=lifespan,
     )
+
+    @app.middleware("http")
+    async def _prometheus_counter_mw(request: Request, call_next: object):
+        app.state.http_requests_total = getattr(app.state, "http_requests_total", 0) + 1
+        return await call_next(request)  # type: ignore[operator]
 
     @app.exception_handler(OptiForgeError)
     async def _optiforge_error_handler(_request: Request, exc: OptiForgeError) -> JSONResponse:

@@ -736,13 +736,16 @@
 
     byId("btn-olap-add-formula")?.addEventListener("click", addOlapFormula);
     byId("btn-run-montecarlo")?.addEventListener("click", runMonteCarlo);
+    byId("btn-gantt-sync-fpa")?.addEventListener("click", syncApsScheduleToFpa);
     byId("btn-run-pareto")?.addEventListener("click", runParetoFrontier);
 
     byId("btn-auth-open")?.addEventListener("click", () => {
       byId("auth-raw-token").value =
         localStorage.getItem("optiforge_api_token") || "";
       byId("auth-modal").classList.remove("hidden");
+      loadServiceApiKeys();
     });
+    byId("btn-api-key-create")?.addEventListener("click", createServiceApiKey);
     byId("btn-close-auth")?.addEventListener("click", () =>
       byId("auth-modal").classList.add("hidden"),
     );
@@ -1330,6 +1333,8 @@
             <td><input class="cell-edit" data-hd-i="${idx}" data-hd-f="name" value="${esc(d.name)}" /></td>
             <td><input class="cell-edit" data-hd-i="${idx}" data-hd-f="members" value="${esc((d.members || []).join(", "))}" /></td>
             <td><input class="cell-edit mono" data-hd-i="${idx}" data-hd-f="parent_map" value="${esc(JSON.stringify(d.parent_map || {}))}" placeholder='{"Москва":"ЦФО"}' /></td>
+            <td><input class="cell-edit mono" data-hd-i="${idx}" data-hd-f="properties" value="${esc(JSON.stringify(d.properties || {}))}" placeholder='{"SKU":{"bonus":10}}' /></td>
+            <td><input class="cell-edit mono" data-hd-i="${idx}" data-hd-f="subsets" value="${esc(JSON.stringify(d.subsets || {}))}" placeholder='{"Top":["A"]}' /></td>
             <td><button class="btn btn-outline small" data-hd-del="${idx}">✕</button></td>
           </tr>
         `,
@@ -1344,11 +1349,15 @@
               .split(",")
               .map((s) => s.trim())
               .filter(Boolean);
-          } else if (f === "parent_map") {
+          } else if (
+            f === "parent_map" ||
+            f === "properties" ||
+            f === "subsets"
+          ) {
             try {
-              d.parent_map = JSON.parse(inp.value || "{}");
+              d[f] = JSON.parse(inp.value || "{}");
             } catch {
-              toast("Некорректный JSON иерархии групп", "err");
+              toast(`Некорректный JSON в поле ${f}`, "err");
             }
           } else {
             d[f] = inp.value.trim();
@@ -2855,6 +2864,28 @@
           rows.length && m0
             ? `<div class="mono" style="font-size:11.5px;">${rows.map((r) => `${esc(r.period)}: <strong>${fmtCost(r[m0])}</strong>`).join(" | ")}</div>`
             : '<div class="muted">Нет данных гиперкуба</div>';
+      } else if (w.kind === "chart_trend") {
+        const rows = lastHypercubeResult?.period_totals || [];
+        const m0 = activeCube?.measures?.[0]?.id;
+        if (rows.length && m0) {
+          const vals = rows.map((r) => Number(r[m0] || 0));
+          const maxV = Math.max(1e-6, ...vals.map((v) => Math.abs(v)));
+          const bw = Math.floor(240 / rows.length);
+          const rects = rows
+            .map((r, ri) => {
+              const h = Math.max(
+                4,
+                Math.round((Math.abs(vals[ri]) / maxV) * 58),
+              );
+              const x = 6 + ri * bw;
+              const y = 66 - h;
+              return `<rect x="${x}" y="${y}" width="${Math.max(8, bw - 4)}" height="${h}" rx="2" fill="#2563eb"/><text x="${x + (bw - 4) / 2}" y="78" text-anchor="middle" font-size="8.5" fill="#475569">${esc(r.period)}</text>`;
+            })
+            .join("");
+          bodyHtml = `<svg viewBox="0 0 260 84" style="width:100%;height:78px;display:block;">${rects}</svg>`;
+        } else {
+          bodyHtml = '<div class="muted">Нет данных куба для графика</div>';
+        }
       } else if (w.kind === "bottlenecks") {
         const bns = (lastHypercubeResult?.binding_bottlenecks || []).slice(
           0,
@@ -3041,6 +3072,98 @@
         toast(err.message, "err");
       }
     });
+  }
+
+  async function syncApsScheduleToFpa() {
+    const dsId = typeof state !== "undefined" ? state.activeDataset?.id : null;
+    if (!dsId) {
+      return toast(
+        "Сначала выберите модель цеха и запустите оптимизацию",
+        "err",
+      );
+    }
+    try {
+      const out = await apiFetch(
+        `/api/schedule/${encodeURIComponent(dsId)}/sync-to-fpa`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            run_id:
+              typeof state !== "undefined" ? state.activeResult?.run_id : null,
+          }),
+        },
+      );
+      await loadSavedHypercubes();
+      await loadAuditTrail();
+      toast(
+        `Экономика Ганта передана в «${out.cube_name}» • EBITDA: ${fmtCost(out.net_aps_ebitda_rub)}`,
+      );
+    } catch (err) {
+      toast(err.message, "err");
+    }
+  }
+
+  async function loadServiceApiKeys() {
+    const list = byId("api-keys-list");
+    if (!list) return;
+    try {
+      const keys = await apiFetch("/api/auth/api-keys");
+      if (!keys.length) {
+        list.innerHTML =
+          '<span class="muted" style="font-size:11px;">Ключи интеграций ещё не выпущены.</span>';
+        return;
+      }
+      list.innerHTML = keys
+        .map(
+          (k) => `
+          <div style="display:flex;justify-content:space-between;align-items:center;border:1px solid #e2e8f0;border-radius:4px;padding:4px 7px;font-size:11px;">
+            <span class="mono"><strong>${esc(k.name)}</strong> (${esc(k.key_prefix)}... • ${esc(k.role)}) ${k.revoked ? '<span class="tag tag-err">ОТОЗВАН</span>' : '<span class="tag tag-ok">АКТИВЕН</span>'}</span>
+            ${k.revoked ? "" : `<button class="btn btn-outline small" data-revoke-key="${esc(k.key_id)}">Отозвать</button>`}
+          </div>
+        `,
+        )
+        .join("");
+      list.querySelectorAll("[data-revoke-key]").forEach((btn) =>
+        btn.addEventListener("click", async () => {
+          try {
+            await apiFetch(
+              `/api/auth/api-keys/${encodeURIComponent(btn.dataset.revokeKey)}`,
+              { method: "DELETE" },
+            );
+            await loadServiceApiKeys();
+            toast("API-ключ отозван");
+          } catch (err) {
+            toast(err.message, "err");
+          }
+        }),
+      );
+    } catch {
+      /* ignore */
+    }
+  }
+
+  async function createServiceApiKey() {
+    const name = byId("api-key-name")?.value.trim();
+    if (!name) return toast("Введите название интеграции", "err");
+    const role = byId("auth-role-select")?.value || "analyst";
+    try {
+      const out = await apiFetch("/api/auth/api-keys", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name, role }),
+      });
+      const box = byId("api-key-secret-box");
+      if (box) {
+        box.classList.remove("hidden");
+        box.textContent = `Секретный ключ (показывается 1 раз): ${out.secret_key}`;
+      }
+      if (byId("api-key-name")) byId("api-key-name").value = "";
+      await loadServiceApiKeys();
+      toast(`Выпущен API-ключ «${out.name}»`);
+    } catch (err) {
+      toast(err.message, "err");
+    }
   }
 
   document.addEventListener("DOMContentLoaded", wireExtensions);

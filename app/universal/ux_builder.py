@@ -23,7 +23,7 @@ class DashboardWidgetSpec(BaseModel):
 
     id: str = Field(..., min_length=1, max_length=64)
     title: str = Field(..., min_length=1, max_length=120)
-    kind: Literal["kpi_card", "hypercube_table", "bottlenecks", "action_button"]
+    kind: Literal["kpi_card", "hypercube_table", "chart_trend", "bottlenecks", "action_button"]
     hypercube_id: str | None = None
     measure_id: str | None = None
     process_id: str | None = None
@@ -43,7 +43,13 @@ class UxDashboardSpec(BaseModel):
 class ProcessStepSpec(BaseModel):
     """Single procedural step in an Optimacros Action / Process chain."""
 
-    step_type: Literal["run_ibp_cascade", "solve_hypercube", "run_dq_audit", "run_erp_pipeline"]
+    step_type: Literal[
+        "run_ibp_cascade",
+        "solve_hypercube",
+        "run_dq_audit",
+        "run_erp_pipeline",
+        "sync_aps_to_fpa",
+    ]
     target_id: str = Field(default="", max_length=64)
     label: str = Field(default="", max_length=140)
 
@@ -128,6 +134,25 @@ async def execute_process_chain(
                 ds = repo.get_dataset(target)
                 dq = audit_dataset_quality(ds)
                 summary = f"DQ Score «{ds.name}»: {dq.score_pct}% ({dq.status})"
+            elif step.step_type == "sync_aps_to_fpa":
+                from app.engine.fpa_bridge import sync_aps_schedule_to_fpa
+
+                target = step.target_id
+                if not target:
+                    ds_list = repo.list_datasets(workspace_id=workspace_id)
+                    if not ds_list:
+                        raise ValueError("Нет производственных датасетов для передачи в FP&A")
+                    target = ds_list[0].id
+                ds = repo.get_dataset(target)
+                runs = repo.list_runs(target, limit=1)
+                latest_run = repo.get_run(runs[0]["run_id"]) if runs else None
+                bridge_res = sync_aps_schedule_to_fpa(
+                    ds, latest_run, repo, workspace_id=workspace_id, actor=actor
+                )
+                summary = (
+                    f"APS->FP&A куб «{bridge_res.cube_name}»: "
+                    f"EBITDA={bridge_res.net_aps_ebitda_rub:,.0f} ₽"
+                )
             else:  # run_erp_pipeline
                 if not step.target_id:
                     pipes = repo.list_sync_pipelines(workspace_id=workspace_id)

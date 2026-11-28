@@ -67,6 +67,8 @@ def evaluate_safe_formula(
     series_by_period: dict[int, dict[str, float]] | None = None,
     all_slice_rows: list[dict[str, float]] | None = None,
     slice_props: dict[str, float | str | bool] | None = None,
+    fx_rates: dict[str, dict[str, float]] | None = None,
+    slice_currency: str = "RUB",
 ) -> float:
     """Safely evaluate Optimacros-style multi-dimensional & time formulas via strict AST whitelist."""
     normalized = _rewrite_optimacros_brackets(expr)
@@ -142,6 +144,16 @@ def evaluate_safe_formula(
         except (TypeError, ValueError):
             return float(default)
 
+    def _fn_fx_rate(cur: str | None = None, default: float = 1.0) -> float:
+        target_cur = str(cur or slice_currency).upper()
+        if not fx_rates or target_cur not in fx_rates:
+            return float(default)
+        per_map = fx_rates[target_cur]
+        per_key = periods[period_idx] if (periods and 0 <= period_idx < len(periods)) else ""
+        if per_key and per_key in per_map:
+            return float(per_map[per_key])
+        return float(per_map.get("default", default))
+
     fn_map: dict[str, Any] = {
         "IF": _fn_if,
         "AND": _fn_and,
@@ -159,6 +171,7 @@ def evaluate_safe_formula(
         "MOVINGSUM": _fn_movingsum,
         "SUM_ALL": _fn_sum_all,
         "PROP": _fn_prop,
+        "FX_RATE": _fn_fx_rate,
     }
 
     def _eval(node: ast.AST) -> Any:
