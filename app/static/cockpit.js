@@ -655,6 +655,7 @@
     byId("btn-cockpit-refresh")?.addEventListener("click", () => {
       loadDriverTree(false);
       loadAuditTrail();
+      loadControlTowerAlerts();
     });
     byId("btn-demo-holding")?.addEventListener("click", async () => {
       const btn = byId("btn-demo-holding");
@@ -674,6 +675,7 @@
         await loadDriverTree(true);
         await loadAuditTrail();
         await loadSavedHypercubes();
+        await loadControlTowerAlerts();
         toast(
           `Демо-холдинг запущен: ${rep.hypercubes.length} связанных N-D куба + APS цех`,
         );
@@ -806,6 +808,7 @@
       await loadAuditTrail();
       await loadSavedHypercubes();
       await loadArchCanvas();
+      await loadControlTowerAlerts();
       connectWorkspaceRealtimeWs();
     });
 
@@ -840,16 +843,20 @@
 
     byId("btn-saas-arch")?.addEventListener("click", async () => {
       try {
-        const info = await apiFetch("/api/system/architecture");
+        const [info, diag] = await Promise.all([
+          apiFetch("/api/system/architecture"),
+          apiFetch("/api/system/diagnostics"),
+        ]);
         const pre = byId("saas-arch-info");
         if (pre) {
           pre.textContent =
-            `Active Storage:   ${info.storage_active}\n` +
+            `Health Status:    ${diag.status} (HiGHS LP benchmark: ${diag.highs_lp_benchmark_ms} ms)\n` +
+            `Runtime Stack:    Python ${diag.python_version} • SciPy ${diag.scipy_version}\n` +
+            `Storage Active:   ${info.storage_active} (SQLite DB: ${diag.sqlite_db_kb} KB | Disk free: ${diag.disk_free_gb} GB)\n` +
             `Postgres DSN:     ${info.database_url_configured ? "CONFIGURED" : "Not configured (using SQLite WAL)"}\n` +
             `SSO Header Hook:  ${info.sso_enabled ? info.sso_header : "Disabled (Bearer / Session RBAC)"}\n` +
-            `Workspaces Count: ${info.workspaces_count}\n` +
-            `Worker Pool Max:  ${info.max_workers} threads/processes\n` +
-            `Async Queue Jobs: ${info.queued_universal_jobs}\n\n` +
+            `Workspaces Count: ${info.workspaces_count} • WS Live Peers: ${diag.ws_workspace_peers}\n` +
+            `Worker Pool Max:  ${info.max_workers} threads/processes • Active APS Jobs: ${diag.active_aps_jobs}\n\n` +
             `--- PostgreSQL SaaS Migration DDL ---\n${info.postgres_ddl}`;
         }
         byId("saas-modal")?.classList.remove("hidden");
@@ -1079,6 +1086,7 @@
       byId("dq-modal")?.classList.add("hidden");
     });
     byId("btn-dq-autofix")?.addEventListener("click", runDqAutofix);
+    loadControlTowerAlerts();
     connectWorkspaceRealtimeWs();
   }
 
@@ -2703,6 +2711,52 @@
       inp.focus();
     }
     renderCommandPalette();
+  }
+
+  async function loadControlTowerAlerts() {
+    const box = byId("cockpit-alerts-box");
+    if (!box) return;
+    try {
+      const rep = await apiFetch("/api/executive/alerts");
+      if (!rep.alerts || !rep.alerts.length) {
+        box.classList.add("hidden");
+        box.innerHTML = "";
+        return;
+      }
+      box.classList.remove("hidden");
+      box.innerHTML = `
+        <div style="border:1px solid #fecaca;background:#fff1f2;border-radius:6px;padding:8px 12px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:6px;">
+            <strong style="font-size:12.5px;color:#991b1b;">🚨 Control Tower Исключения (${rep.total_count}: крит. ${rep.critical_count} / предупр. ${rep.warning_count})</strong>
+          </div>
+          <div style="display:flex;flex-direction:column;gap:5px;">
+            ${rep.alerts
+              .slice(0, 5)
+              .map(
+                (a) => `
+                <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;background:#ffffff;border:1px solid #fee2e2;border-radius:4px;padding:6px 8px;font-size:12px;">
+                  <div>
+                    <span class="tag ${a.severity === "critical" ? "tag-err" : "tag-warn"}">${esc(a.severity.toUpperCase())}</span>
+                    <strong>${esc(a.title)}</strong>
+                    <span class="muted">— ${esc(a.detail)}</span>
+                  </div>
+                  <button class="btn btn-outline small" data-alert-jump="${esc(a.target_sheet)}">${esc(a.action_label)} →</button>
+                </div>
+              `,
+              )
+              .join("")}
+          </div>
+        </div>
+      `;
+      box.querySelectorAll("[data-alert-jump]").forEach((btn) =>
+        btn.addEventListener("click", () => {
+          if (typeof switchSheet === "function")
+            switchSheet(btn.dataset.alertJump);
+        }),
+      );
+    } catch {
+      /* ignore */
+    }
   }
 
   document.addEventListener("DOMContentLoaded", wireExtensions);

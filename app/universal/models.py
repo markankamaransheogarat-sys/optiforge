@@ -161,6 +161,7 @@ class UniversalScenarioRecord(BaseModel):
     solver_engine: str
     objective_value: float
     runtime_sec: float
+    has_snapshot: bool = False
     created_at: str
 
 

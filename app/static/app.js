@@ -596,9 +596,36 @@ function renderKPIs(res) {
 function renderGantt(res) {
   const viewport = $("gantt-viewport");
   const ops = res.operations;
+  const mvBar = $("gantt-move-bar");
   if (!ops.length) {
+    if (mvBar) mvBar.classList.add("hidden");
     viewport.innerHTML = `<div class="empty-msg">Нет операций для отображения.</div>`;
     return;
+  }
+
+  if (mvBar) {
+    mvBar.classList.remove("hidden");
+    const jSel = $("gantt-mv-job");
+    const mSel = $("gantt-mv-mach");
+    if (jSel && mSel) {
+      const prevJ = jSel.value;
+      const prevM = mSel.value;
+      jSel.innerHTML = ops
+        .map(
+          (o) =>
+            `<option value="${esc(o.job_id)}">${esc(o.job_id)} (${esc(o.machine_id)})</option>`,
+        )
+        .join("");
+      mSel.innerHTML = res.machine_summaries
+        .map(
+          (ms) =>
+            `<option value="${esc(ms.machine_id)}">${esc(ms.machine_id)}</option>`,
+        )
+        .join("");
+      if (prevJ && ops.some((o) => o.job_id === prevJ)) jSel.value = prevJ;
+      if (prevM && res.machine_summaries.some((m) => m.machine_id === prevM))
+        mSel.value = prevM;
+    }
   }
 
   const anchor = res.schedule_start_iso || null;
@@ -704,10 +731,20 @@ function renderGantt(res) {
 
       const jEl = document.createElement("div");
       jEl.className = `gantt-job${op.tardiness_min > 0 ? " late" : ""}${dimmed ? " dimmed" : ""}`;
+      jEl.draggable = true;
       jEl.style.left = `${(op.start_min / horizon) * 100}%`;
       jEl.style.width = `${Math.max((op.duration_min / horizon) * 100, 0.7)}%`;
       jEl.style.background = fMap[op.family] || "#2563eb";
       jEl.textContent = op.job_id;
+      jEl.addEventListener("click", () => {
+        if ($("gantt-mv-job")) $("gantt-mv-job").value = op.job_id;
+        if ($("gantt-mv-mach")) $("gantt-mv-mach").value = ms.machine_id;
+        if ($("gantt-mv-pos"))
+          $("gantt-mv-pos").value = String(op.position || 0);
+      });
+      jEl.addEventListener("dragstart", (e) => {
+        e.dataTransfer?.setData("text/plain", op.job_id);
+      });
       jEl.addEventListener("mouseenter", (e) =>
         showGanttTooltip(e, op, anchor),
       );
@@ -716,12 +753,59 @@ function renderGantt(res) {
       track.appendChild(jEl);
     }
 
+    track.addEventListener("dragover", (e) => {
+      e.preventDefault();
+      track.style.background = "#e0f2fe";
+    });
+    track.addEventListener("dragleave", () => {
+      track.style.background = "";
+    });
+    track.addEventListener("drop", async (e) => {
+      e.preventDefault();
+      track.style.background = "";
+      const jobId = e.dataTransfer?.getData("text/plain");
+      if (jobId) {
+        await applyManualGanttMove(jobId, ms.machine_id, 0);
+      }
+    });
+
     row.appendChild(track);
     grid.appendChild(row);
   }
 
   viewport.innerHTML = "";
   viewport.appendChild(grid);
+}
+
+async function applyManualGanttMove(jobId, targetMachineId, targetPos) {
+  if (!state.activeDataset?.id || !jobId || !targetMachineId) return;
+  try {
+    const out = await apiFetch(
+      `/api/schedule/${encodeURIComponent(state.activeDataset.id)}/manual-adjust`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          run_id: state.activeResult?.run_id || null,
+          moves: [
+            {
+              job_id: jobId,
+              target_machine_id: targetMachineId,
+              target_position: Math.max(0, Number(targetPos) || 0),
+            },
+          ],
+        }),
+      },
+    );
+    applyResult(out.result);
+    await loadMultiCube();
+    await loadScriptLogs();
+    toast(
+      `Заказ ${jobId} → ${targetMachineId} • Δ Издержек: ${out.cost_delta >= 0 ? "+" : ""}${fmtCost(out.cost_delta)}`,
+    );
+  } catch (err) {
+    toast(err.message, "err");
+  }
 }
 
 function showGanttTooltip(e, op, anchor) {
@@ -2014,6 +2098,12 @@ function wireEvents() {
     "input",
     () => state.activeResult && renderGantt(state.activeResult),
   );
+  $("btn-gantt-mv-apply")?.addEventListener("click", () => {
+    const j = $("gantt-mv-job")?.value;
+    const m = $("gantt-mv-mach")?.value;
+    const p = $("gantt-mv-pos")?.value || "0";
+    applyManualGanttMove(j, m, p);
+  });
   $("gantt-family-filter").addEventListener(
     "change",
     () => state.activeResult && renderGantt(state.activeResult),
@@ -2425,7 +2515,29 @@ async function loadUniversalScenarios(modelId) {
       <td class="mono"><strong>${fmtCost(s.objective_value)}</strong></td>
       <td class="mono">${s.runtime_sec}с</td>
       <td class="mono">${new Date(s.created_at).toLocaleString("ru-RU")}</td>
+      <td class="mono">${s.has_snapshot ? `<button class="btn btn-outline small" data-restore-scn="${esc(s.scenario_id)}">↩ Откатить</button>` : "—"}</td>
     `;
+    const rBtn = tr.querySelector("[data-restore-scn]");
+    if (rBtn) {
+      rBtn.onclick = async () => {
+        try {
+          const out = await apiFetch(
+            `/api/universal/models/${encodeURIComponent(modelId)}/scenarios/${encodeURIComponent(s.scenario_id)}/restore`,
+            { method: "POST" },
+          );
+          state.universalModel = out.model;
+          renderUniversalEditor();
+          if (out.result) renderUniversalResult(out.result);
+          await loadUniversalScenarios(modelId);
+          await loadScriptLogs();
+          toast(
+            `Модель откачена к снимку «${s.version_tag}» (теперь v${out.model.version_num})`,
+          );
+        } catch (err) {
+          toast(err.message, "err");
+        }
+      };
+    }
     tb.appendChild(tr);
   }
   if (list.length >= 2) {

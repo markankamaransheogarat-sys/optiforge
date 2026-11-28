@@ -125,6 +125,7 @@ class OptiForgeRepository:
                     objective_value REAL NOT NULL,
                     runtime_sec REAL NOT NULL,
                     result_json TEXT NOT NULL,
+                    model_snapshot_json TEXT,
                     created_at TEXT NOT NULL,
                     FOREIGN KEY (model_id) REFERENCES universal_models(id) ON DELETE CASCADE
                 );
@@ -229,6 +230,11 @@ class OptiForgeRepository:
                     conn.execute(
                         f"ALTER TABLE {tbl} ADD COLUMN workspace_id TEXT NOT NULL DEFAULT 'default'"
                     )
+            scn_cols = {
+                r["name"] for r in conn.execute("PRAGMA table_info(universal_scenarios)").fetchall()
+            }
+            if "model_snapshot_json" not in scn_cols:
+                conn.execute("ALTER TABLE universal_scenarios ADD COLUMN model_snapshot_json TEXT")
             now = datetime.now(UTC).isoformat()
             conn.execute(
                 "INSERT OR IGNORE INTO workspaces (id, name, created_at) VALUES (?, ?, ?)",
@@ -666,17 +672,27 @@ class OptiForgeRepository:
         self,
         model_id: str,
         result: UniversalSolveResult,
+        model_snapshot: UniversalModel | None = None,
     ) -> UniversalScenarioRecord:
         """Record a versioned scenario run snapshot and update model's last result."""
         scenario_id = f"scn-{uuid.uuid4().hex[:10]}"
         now = datetime.now(UTC).isoformat()
         with self._conn() as conn:
+            snap_json: str | None = (
+                model_snapshot.model_dump_json() if model_snapshot is not None else None
+            )
+            if snap_json is None:
+                m_row = conn.execute(
+                    "SELECT payload_json FROM universal_models WHERE id = ?", (model_id,)
+                ).fetchone()
+                if m_row is not None:
+                    snap_json = m_row["payload_json"]
             conn.execute(
                 """
                 INSERT INTO universal_scenarios
                 (scenario_id, model_id, version_tag, status, solver_engine,
-                 objective_value, runtime_sec, result_json, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 objective_value, runtime_sec, result_json, model_snapshot_json, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     scenario_id,
@@ -687,6 +703,7 @@ class OptiForgeRepository:
                     float(result.objective_value),
                     float(result.runtime_sec),
                     result.model_dump_json(),
+                    snap_json,
                     now,
                 ),
             )
@@ -702,6 +719,7 @@ class OptiForgeRepository:
             solver_engine=result.solver_engine,
             objective_value=float(result.objective_value),
             runtime_sec=float(result.runtime_sec),
+            has_snapshot=snap_json is not None,
             created_at=now,
         )
 
@@ -713,7 +731,9 @@ class OptiForgeRepository:
             rows = conn.execute(
                 """
                 SELECT scenario_id, model_id, version_tag, status, solver_engine,
-                       objective_value, runtime_sec, created_at
+                       objective_value, runtime_sec,
+                       (model_snapshot_json IS NOT NULL) AS has_snapshot,
+                       created_at
                 FROM universal_scenarios
                 WHERE model_id = ?
                 ORDER BY created_at DESC
@@ -721,7 +741,90 @@ class OptiForgeRepository:
                 """,
                 (model_id, limit),
             ).fetchall()
-        return [UniversalScenarioRecord(**dict(r)) for r in rows]
+        return [
+            UniversalScenarioRecord(**{**dict(r), "has_snapshot": bool(r["has_snapshot"])})
+            for r in rows
+        ]
+
+    def restore_universal_scenario(
+        self,
+        model_id: str,
+        scenario_id: str,
+        *,
+        actor: str = "planner@optiforge.local",
+        workspace_id: str = "default",
+    ) -> tuple[UniversalModel, UniversalSolveResult]:
+        """Restore a UniversalModel back to an immutable historical scenario snapshot."""
+        with self._conn() as conn:
+            row = conn.execute(
+                """
+                SELECT model_id, version_tag, result_json, model_snapshot_json
+                FROM universal_scenarios
+                WHERE scenario_id = ?
+                """,
+                (scenario_id,),
+            ).fetchone()
+            if row is None or row["model_id"] != model_id:
+                raise ResourceNotFoundError(
+                    f"Снимок сценария '{scenario_id}' для модели '{model_id}' не найден"
+                )
+            if not row["model_snapshot_json"]:
+                raise DatasetValidationError("Данный сценарий не содержит полного снимка модели")
+
+            cur_row = conn.execute(
+                "SELECT payload_json, workspace_id FROM universal_models WHERE id = ?",
+                (model_id,),
+            ).fetchone()
+            if cur_row is None:
+                raise ResourceNotFoundError(f"Универсальная модель '{model_id}' не найдена")
+
+            cur_model = UniversalModel.model_validate_json(cur_row["payload_json"])
+            snap_model = UniversalModel.model_validate_json(row["model_snapshot_json"])
+            snap_res = UniversalSolveResult.model_validate_json(row["result_json"])
+            restored = snap_model.model_copy(
+                update={
+                    "id": model_id,
+                    "version_num": cur_model.version_num + 1,
+                    "expected_version": None,
+                }
+            )
+            now = datetime.now(UTC).isoformat()
+            conn.execute(
+                """
+                UPDATE universal_models
+                SET domain_category = ?, version_tag = ?, name = ?, description = ?,
+                    payload_json = ?, last_result_json = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (
+                    restored.domain_category,
+                    restored.version_tag,
+                    restored.name,
+                    restored.description,
+                    restored.model_dump_json(),
+                    row["result_json"],
+                    now,
+                    model_id,
+                ),
+            )
+            conn.execute(
+                """
+                INSERT INTO audit_trail (workspace_id, entity_type, entity_id, actor, action, field, old_value, new_value, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    cur_row["workspace_id"] or workspace_id,
+                    "universal_model",
+                    model_id,
+                    actor,
+                    "RESTORE_SNAPSHOT",
+                    restored.name,
+                    f"v{cur_model.version_num} ({cur_model.version_tag})",
+                    f"v{restored.version_num} ({restored.version_tag} / {scenario_id})",
+                    now,
+                ),
+            )
+        return restored, snap_res
 
     def get_universal_scenario_result(self, scenario_id: str) -> UniversalSolveResult:
         """Fetch full solved result payload for a historical scenario snapshot."""

@@ -100,6 +100,9 @@ def test_real_browser_e2e_cockpit_universal_bom_blackouts_gantt(tmp_path: Path) 
 
             page.click("#btn-univ-save")
             page.wait_for_selector("#univ-scenarios-tbody tr", timeout=8000)
+            page.wait_for_selector("#univ-scenarios-tbody [data-restore-scn]", timeout=5000)
+            page.locator("#univ-scenarios-tbody [data-restore-scn]").first.click()
+            page.wait_for_timeout(400)
 
             # Tornado parameter sensitivity (±20%), Monte Carlo VaR & Plan-vs-Fact Bridge
             page.click("#btn-univ-tornado")
@@ -164,10 +167,13 @@ def test_real_browser_e2e_cockpit_universal_bom_blackouts_gantt(tmp_path: Path) 
             # Verify both blackout windows rendered on Gantt track!
             assert page.locator("#gantt-viewport .gantt-maint").count() >= 2
 
-            # Run Monte Carlo P95 stress test from Gantt toolbar
+            # Run Monte Carlo P95 stress test & Manual Gantt Rescheduler from Gantt toolbar
             page.click("#btn-run-montecarlo")
             page.wait_for_selector("#montecarlo-box:not(.hidden)", timeout=8000)
             assert "Индекс устойчивости" in page.inner_text("#montecarlo-box")
+            page.wait_for_selector("#gantt-move-bar:not(.hidden)", timeout=5000)
+            page.click("#btn-gantt-mv-apply")
+            page.wait_for_timeout(500)
 
             # 3b) MultiCube Hierarchical Pivot grouping & Hide Empty toggle
             page.click('.wb-tab[data-sheet="multicube"]')
@@ -222,7 +228,9 @@ def test_real_browser_e2e_cockpit_universal_bom_blackouts_gantt(tmp_path: Path) 
 
             page.click("#btn-saas-arch")
             page.wait_for_selector("#saas-modal:not(.hidden)", timeout=5000)
-            assert "CREATE TABLE IF NOT EXISTS hypercubes" in page.inner_text("#saas-arch-info")
+            saas_txt = page.inner_text("#saas-arch-info")
+            assert "CREATE TABLE IF NOT EXISTS hypercubes" in saas_txt
+            assert "HiGHS LP benchmark:" in saas_txt
             page.click("#btn-close-saas")
 
             # 3e) Data Quality Firewall modal, Live WebSocket badge & Command Palette

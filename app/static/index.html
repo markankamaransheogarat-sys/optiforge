@@ -377,6 +377,11 @@
             </div>
           </div>
 
+          <div
+            id="cockpit-alerts-box"
+            class="hidden"
+            style="margin-bottom: 12px"
+          ></div>
           <div id="cockpit-signals" class="signal-grid"></div>
         </div>
 
@@ -1335,6 +1340,40 @@
             class="ai-brief-box hidden"
             style="margin-bottom: 10px"
           ></div>
+          <div
+            id="gantt-move-bar"
+            class="hidden"
+            style="
+              display: flex;
+              gap: 8px;
+              align-items: center;
+              flex-wrap: wrap;
+              padding: 8px 10px;
+              background: #eff6ff;
+              border: 1px solid #bfdbfe;
+              border-radius: 6px;
+              margin-bottom: 8px;
+            "
+          >
+            <strong style="font-size: 12px"
+              >⚡ Ручная перестановка (или Drag-and-Drop блока):</strong
+            >
+            <select id="gantt-mv-job" class="ctrl-select small mono"></select>
+            <span class="muted">→ линия</span>
+            <select id="gantt-mv-mach" class="ctrl-select small mono"></select>
+            <span class="muted">позиция</span>
+            <input
+              id="gantt-mv-pos"
+              type="number"
+              min="0"
+              value="0"
+              class="ctrl-input small mono"
+              style="width: 64px"
+            />
+            <button id="btn-gantt-mv-apply" class="btn btn-primary small">
+              Переместить и пересчитать KPI
+            </button>
+          </div>
           <div id="gantt-legend" class="gantt-legend"></div>
           <div id="gantt-viewport" class="gantt-viewport">
             <div class="empty-msg">
@@ -1828,6 +1867,7 @@
                     <th>Значение цели</th>
                     <th>Время</th>
                     <th>Дата расчёта</th>
+                    <th>Снимок</th>
                   </tr>
                 </thead>
                 <tbody id="univ-scenarios-tbody"></tbody>

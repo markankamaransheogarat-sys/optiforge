@@ -44,6 +44,11 @@ from app.engine.dq_firewall import DataQualityReport, audit_dataset_quality, aut
 from app.engine.montecarlo import run_monte_carlo_stress_test
 from app.engine.neural import NeuroSchedulePolicy, train_neural_policy
 from app.engine.pareto import ParetoFrontierResponse, compute_pareto_frontier
+from app.engine.rescheduler import (
+    ManualAdjustRequest,
+    ManualAdjustResponse,
+    apply_manual_gantt_moves,
+)
 from app.integrations.connectors import (
     fetch_http_json_table,
     fetch_sql_table,
@@ -62,6 +67,7 @@ from app.io.spreadsheets import (
 )
 from app.olap.multicube import build_multicube_bundle
 from app.storage.repository import OptiForgeRepository
+from app.universal.alerts import ControlTowerAlertsResponse, build_control_tower_alerts
 from app.universal.board_pack import build_board_pack_html, build_board_pack_markdown
 from app.universal.cascade import (
     compare_universal_scenarios,
@@ -1968,6 +1974,122 @@ async def universal_montecarlo_endpoint(
         summary=res.risk_verdict[:180],
     )
     return res
+
+
+# --- Pillar 7: Interactive Gantt Rescheduler, Snapshot Rollback, Control Tower Alerts & Diagnostics ---
+
+
+@router.post("/schedule/{dataset_id}/manual-adjust")
+async def manual_gantt_adjust_endpoint(
+    dataset_id: str,
+    req: ManualAdjustRequest,
+    request: Request,
+) -> ManualAdjustResponse:
+    """Apply planner Drag-and-Drop / Move adjustments and recompute schedule KPIs."""
+    _, repo, policy, _ = _deps(request)
+    actor = getattr(request.state, "actor_username", "planner@optiforge.local")
+    ds = repo.get_dataset(dataset_id)
+    base_res = None
+    if req.run_id:
+        base_res = repo.get_run(req.run_id)
+    else:
+        runs = repo.list_runs(dataset_id, limit=1)
+        if runs:
+            base_res = repo.get_run(runs[0]["run_id"])
+
+    out = apply_manual_gantt_moves(ds, req, base_result=base_res, policy=policy)
+    repo.save_run(out.result)
+    repo.record_script_log(
+        script_code="MANUAL_GANTT_ADJUST",
+        script_name=f"Ручная перестановка в Ганте ({ds.name})",
+        category="calc",
+        status="OK",
+        duration_sec=out.result.runtime_sec,
+        rows_processed=len(out.moved_jobs),
+        dataset_id=dataset_id,
+        username=actor,
+        summary=f"Заказы: {', '.join(out.moved_jobs)} | Δ Издержек: {out.cost_delta:+,.2f} ₽ | Δ Цикла: {out.makespan_delta_min:+.1f}м",
+    )
+    return out
+
+
+@router.post("/universal/models/{model_id}/scenarios/{scenario_id}/restore")
+async def restore_universal_scenario_endpoint(
+    model_id: str,
+    scenario_id: str,
+    request: Request,
+) -> dict[str, Any]:
+    """Time-travel restore a UniversalModel back to a saved historical scenario snapshot."""
+    _, repo, _, _ = _deps(request)
+    actor = getattr(request.state, "actor_username", "planner@optiforge.local")
+    ws = _workspace_id(request)
+    restored, snap_res = repo.restore_universal_scenario(
+        model_id, scenario_id, actor=actor, workspace_id=ws
+    )
+    repo.record_script_log(
+        script_code="RESTORE_SNAPSHOT",
+        script_name=f"Откат модели ({restored.name} -> {scenario_id})",
+        category="calc",
+        status="OK",
+        duration_sec=0.02,
+        rows_processed=len(restored.variables),
+        username=actor,
+        summary=f"Восстановлен снимок v{restored.version_num} [{restored.version_tag}]",
+    )
+    await _event_bus(request).broadcast(
+        ws,
+        "model_saved",
+        {
+            "model_id": restored.id,
+            "name": restored.name,
+            "version_num": restored.version_num,
+            "actor": actor,
+        },
+    )
+    return {"model": restored, "result": snap_res}
+
+
+@router.get("/executive/alerts")
+async def get_control_tower_alerts(request: Request) -> ControlTowerAlertsResponse:
+    """Return prioritized Control Tower business & operational exceptions across workspace."""
+    _, repo, _, _ = _deps(request)
+    return build_control_tower_alerts(repo, workspace_id=_workspace_id(request))
+
+
+@router.get("/system/diagnostics")
+async def system_runtime_diagnostics(request: Request) -> dict[str, Any]:
+    """Run live HiGHS micro-benchmark and report runtime, DB, disk, and WebSocket metrics."""
+    import asyncio
+    import shutil
+    import sys
+
+    import scipy
+    from scipy.optimize import linprog
+
+    settings, _, _, job_mgr = _deps(request)
+    t0 = time.monotonic()
+    res = linprog(c=[-3.0, -2.0], A_ub=[[1.0, 1.0]], b_ub=[10.0], bounds=(0, None), method="highs")
+    bench_ms = round((time.monotonic() - t0) * 1000.0, 3)
+
+    db_bytes = (
+        await asyncio.to_thread(lambda: settings.db_path.stat().st_size)
+        if settings.db_path.exists()
+        else 0
+    )
+    disk = shutil.disk_usage(settings.db_path.parent)
+    bus = _event_bus(request)
+    ws = _workspace_id(request)
+    return {
+        "status": "healthy" if res.success else "degraded",
+        "python_version": sys.version.split()[0],
+        "scipy_version": scipy.__version__,
+        "highs_lp_benchmark_ms": bench_ms,
+        "sqlite_db_kb": round(db_bytes / 1024.0, 2),
+        "pg_status": getattr(request.app.state, "pg_status", {"connected": False}),
+        "ws_workspace_peers": bus.presence_count(ws),
+        "active_aps_jobs": len(job_mgr.jobs),
+        "disk_free_gb": round(disk.free / (1024**3), 2),
+    }
 
 
 @ws_router.websocket("/ws/workspace")
