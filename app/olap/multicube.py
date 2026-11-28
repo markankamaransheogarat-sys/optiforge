@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import operator
+import re
 from collections import defaultdict
 from typing import Any
 
@@ -18,19 +19,161 @@ _SAFE_BINOPS: dict[type[ast.operator], Any] = {
     ast.Div: lambda a, b: a / b if abs(b) > 1e-12 else 0.0,
 }
 
+_SAFE_CMPOPS: dict[type[ast.cmpop], Any] = {
+    ast.Eq: operator.eq,
+    ast.NotEq: operator.ne,
+    ast.Lt: operator.lt,
+    ast.LtE: operator.le,
+    ast.Gt: operator.gt,
+    ast.GtE: operator.ge,
+}
 
-def evaluate_safe_formula(expr: str, env: dict[str, float]) -> float:
-    """Safely evaluate arithmetic OLAP line-item formula using strict AST whitelist."""
+_BRACKET_RE = re.compile(
+    r"([A-Za-z_][A-Za-z0-9_]*)\s*\[\s*(OFFSET|SELECT|LOOKUP|PREVIOUS)\s*:\s*([^\]]+)\]",
+    flags=re.IGNORECASE,
+)
+
+
+def _rewrite_optimacros_brackets(expr: str) -> str:
+    """Translate Optimacros bracket syntax like X[OFFSET: -1] or X[SELECT: M1] into AST-safe calls."""
+    rewritten = re.sub(
+        r"\bIF\s+(.+?)\s+THEN\s+(.+?)\s+ELSE\s+(.+)$",
+        r"IF(\1, \2, \3)",
+        expr.strip(),
+        flags=re.IGNORECASE,
+    )
+
+    def _sub(match: re.Match[str]) -> str:
+        ident = match.group(1)
+        kw = match.group(2).upper()
+        arg = match.group(3).strip().strip("'\"")
+        if kw == "OFFSET":
+            return f"OFFSET('{ident}', {arg})"
+        if kw == "SELECT":
+            return f"SELECT('{ident}', '{arg}')"
+        if kw == "LOOKUP":
+            return f"PROP('{arg}', '{ident}')"
+        return f"PREVIOUS('{ident}')"
+
+    return _BRACKET_RE.sub(_sub, rewritten)
+
+
+def evaluate_safe_formula(
+    expr: str,
+    env: dict[str, float],
+    *,
+    period_idx: int = 0,
+    periods: list[str] | None = None,
+    series_by_period: dict[int, dict[str, float]] | None = None,
+    all_slice_rows: list[dict[str, float]] | None = None,
+    slice_props: dict[str, float | str | bool] | None = None,
+) -> float:
+    """Safely evaluate Optimacros-style multi-dimensional & time formulas via strict AST whitelist."""
+    normalized = _rewrite_optimacros_brackets(expr)
     try:
-        tree = ast.parse(expr.strip(), mode="eval")
+        tree = ast.parse(normalized, mode="eval")
     except SyntaxError as exc:
         raise DatasetValidationError(f"Синтаксическая ошибка в формуле: '{expr}'") from exc
 
-    def _eval(node: ast.AST) -> float:
+    def _fn_if(cond: float | bool, a: float, b: float) -> float:
+        return float(a) if bool(cond) else float(b)
+
+    def _fn_and(*args: Any) -> float:
+        return 1.0 if all(bool(x) for x in args) else 0.0
+
+    def _fn_or(*args: Any) -> float:
+        return 1.0 if any(bool(x) for x in args) else 0.0
+
+    def _fn_not(x: Any) -> float:
+        return 0.0 if bool(x) else 1.0
+
+    def _fn_previous(measure_id: str, default: float = 0.0) -> float:
+        if series_by_period is not None and (period_idx - 1) in series_by_period:
+            return float(series_by_period[period_idx - 1].get(str(measure_id), default))
+        return float(default)
+
+    def _fn_offset(measure_id: str, shift: float, default: float = 0.0) -> float:
+        target = period_idx + int(shift)
+        if series_by_period is not None and target in series_by_period:
+            return float(series_by_period[target].get(str(measure_id), default))
+        return float(default)
+
+    def _fn_select(measure_id: str, target_period: str, default: float = 0.0) -> float:
+        if periods and series_by_period is not None and str(target_period) in periods:
+            t_i = periods.index(str(target_period))
+            return float(series_by_period.get(t_i, {}).get(str(measure_id), default))
+        return float(default)
+
+    def _fn_cumulate(measure_id: str) -> float:
+        if series_by_period is None:
+            return float(env.get(str(measure_id), 0.0))
+        return float(
+            sum(
+                series_by_period.get(ti, {}).get(str(measure_id), 0.0)
+                for ti in range(0, period_idx + 1)
+            )
+        )
+
+    def _fn_movingsum(measure_id: str, window: float = 3) -> float:
+        w = max(1, int(window))
+        if series_by_period is None:
+            return float(env.get(str(measure_id), 0.0))
+        start = max(0, period_idx - w + 1)
+        return float(
+            sum(
+                series_by_period.get(ti, {}).get(str(measure_id), 0.0)
+                for ti in range(start, period_idx + 1)
+            )
+        )
+
+    def _fn_sum_all(measure_id: str) -> float:
+        if not all_slice_rows:
+            return float(env.get(str(measure_id), 0.0))
+        return float(sum(row.get(str(measure_id), 0.0) for row in all_slice_rows))
+
+    def _fn_prop(attr_name: str, default: float = 0.0) -> float:
+        if not slice_props or str(attr_name) not in slice_props:
+            return float(default)
+        raw_v = slice_props[str(attr_name)]
+        if isinstance(raw_v, bool):
+            return 1.0 if raw_v else 0.0
+        try:
+            return float(raw_v)
+        except (TypeError, ValueError):
+            return float(default)
+
+    fn_map: dict[str, Any] = {
+        "IF": _fn_if,
+        "AND": _fn_and,
+        "OR": _fn_or,
+        "NOT": _fn_not,
+        "MIN": lambda *xs: float(min(xs)) if xs else 0.0,
+        "MAX": lambda *xs: float(max(xs)) if xs else 0.0,
+        "ABS": lambda x: float(abs(float(x))),
+        "ROUND": lambda x, n=0: float(round(float(x), int(n))),
+        "CLAMP": lambda x, lo, hi: float(max(float(lo), min(float(hi), float(x)))),
+        "PREVIOUS": _fn_previous,
+        "OFFSET": _fn_offset,
+        "SELECT": _fn_select,
+        "CUMULATE": _fn_cumulate,
+        "MOVINGSUM": _fn_movingsum,
+        "SUM_ALL": _fn_sum_all,
+        "PROP": _fn_prop,
+    }
+
+    def _eval(node: ast.AST) -> Any:
         if isinstance(node, ast.Expression):
             return _eval(node.body)
-        if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)):
-            return float(node.value)
+        if isinstance(node, ast.Constant):
+            if isinstance(node.value, (int, float, bool)):
+                return (
+                    float(node.value)
+                    if not isinstance(node.value, bool)
+                    else (1.0 if node.value else 0.0)
+                )
+            if isinstance(node.value, str):
+                return node.value
+            raise DatasetValidationError(f"Неподдерживаемая константа в формуле: '{expr}'")
         if isinstance(node, ast.Name):
             if node.id not in env:
                 raise DatasetValidationError(
@@ -38,13 +181,29 @@ def evaluate_safe_formula(expr: str, env: dict[str, float]) -> float:
                 )
             return float(env[node.id])
         if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.UAdd, ast.USub)):
-            v = _eval(node.operand)
+            v = float(_eval(node.operand))
             return v if isinstance(node.op, ast.UAdd) else -v
         if isinstance(node, ast.BinOp) and type(node.op) in _SAFE_BINOPS:
-            return float(_SAFE_BINOPS[type(node.op)](_eval(node.left), _eval(node.right)))
+            return float(
+                _SAFE_BINOPS[type(node.op)](float(_eval(node.left)), float(_eval(node.right)))
+            )
+        if isinstance(node, ast.Compare) and len(node.ops) == 1 and len(node.comparators) == 1:
+            op_t = type(node.ops[0])
+            if op_t in _SAFE_CMPOPS:
+                return (
+                    1.0 if _SAFE_CMPOPS[op_t](_eval(node.left), _eval(node.comparators[0])) else 0.0
+                )
+        if isinstance(node, ast.IfExp):
+            cond = _eval(node.test)
+            return float(_eval(node.body) if bool(cond) else _eval(node.orelse))
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+            fn_name = node.func.id.upper()
+            if fn_name in fn_map and not node.keywords:
+                args = [_eval(a) for a in node.args]
+                return float(fn_map[fn_name](*args))
         raise DatasetValidationError(f"Запрещённая конструкция в формуле: '{expr}'")
 
-    return round(_eval(tree), 4)
+    return round(float(_eval(tree)), 4)
 
 
 def build_material_balance_timeline(

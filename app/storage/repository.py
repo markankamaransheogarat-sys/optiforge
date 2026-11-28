@@ -221,6 +221,24 @@ class OptiForgeRepository:
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS ux_dashboards (
+                    id TEXT PRIMARY KEY,
+                    workspace_id TEXT NOT NULL DEFAULT 'default',
+                    name TEXT NOT NULL,
+                    payload_json TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS process_chains (
+                    id TEXT PRIMARY KEY,
+                    workspace_id TEXT NOT NULL DEFAULT 'default',
+                    name TEXT NOT NULL,
+                    payload_json TEXT NOT NULL,
+                    last_status TEXT NOT NULL DEFAULT 'IDLE',
+                    last_summary TEXT NOT NULL DEFAULT '',
+                    updated_at TEXT NOT NULL
+                );
                 """
             )
             # Idempotent multi-tenant workspace column migrations for existing databases
@@ -1412,6 +1430,109 @@ class OptiForgeRepository:
                 (now, status, summary, now, pipeline_id),
             )
 
+    def save_ux_dashboard(self, payload: dict[str, object]) -> dict[str, object]:
+        """Persist a custom user-built UX dashboard layout."""
+        now = datetime.now(UTC).isoformat()
+        did = str(payload.get("id") or f"ux-{uuid.uuid4().hex[:8]}")
+        ws = str(payload.get("workspace_id") or "default")
+        name = str(payload.get("name") or "Новый UX-дашборд")
+        clean = {**payload, "id": did, "workspace_id": ws, "name": name, "updated_at": now}
+        with self._conn() as conn:
+            conn.execute(
+                """
+                INSERT INTO ux_dashboards (id, workspace_id, name, payload_json, updated_at)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    workspace_id=excluded.workspace_id,
+                    name=excluded.name,
+                    payload_json=excluded.payload_json,
+                    updated_at=excluded.updated_at
+                """,
+                (did, ws, name, json.dumps(clean, ensure_ascii=False), now),
+            )
+        return clean
+
+    def list_ux_dashboards(self, workspace_id: str = "default") -> list[dict[str, object]]:
+        """List saved UX dashboards in workspace."""
+        with self._conn() as conn:
+            rows = conn.execute(
+                "SELECT payload_json FROM ux_dashboards WHERE workspace_id = ? ORDER BY updated_at DESC",
+                (workspace_id,),
+            ).fetchall()
+        return [json.loads(r["payload_json"]) for r in rows]
+
+    def delete_ux_dashboard(self, dash_id: str) -> None:
+        """Delete a UX dashboard by ID."""
+        with self._conn() as conn:
+            cur = conn.execute("DELETE FROM ux_dashboards WHERE id = ?", (dash_id,))
+            if cur.rowcount == 0:
+                raise ResourceNotFoundError(f"Дашборд '{dash_id}' не найден")
+
+    def save_process_chain(self, payload: dict[str, object]) -> dict[str, object]:
+        """Persist a multi-step Optimacros-style Action/Process chain."""
+        now = datetime.now(UTC).isoformat()
+        pid = str(payload.get("id") or f"proc-{uuid.uuid4().hex[:8]}")
+        ws = str(payload.get("workspace_id") or "default")
+        name = str(payload.get("name") or "Процесс")
+        clean = {**payload, "id": pid, "workspace_id": ws, "name": name, "updated_at": now}
+        with self._conn() as conn:
+            existing = conn.execute(
+                "SELECT last_status, last_summary FROM process_chains WHERE id = ?", (pid,)
+            ).fetchone()
+            st = existing["last_status"] if existing else "IDLE"
+            sm = existing["last_summary"] if existing else ""
+            conn.execute(
+                """
+                INSERT INTO process_chains (id, workspace_id, name, payload_json, last_status, last_summary, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    workspace_id=excluded.workspace_id,
+                    name=excluded.name,
+                    payload_json=excluded.payload_json,
+                    updated_at=excluded.updated_at
+                """,
+                (pid, ws, name, json.dumps(clean, ensure_ascii=False), st, sm, now),
+            )
+        return {**clean, "last_status": st, "last_summary": sm}
+
+    def list_process_chains(self, workspace_id: str = "default") -> list[dict[str, object]]:
+        """List saved multi-step Process chains in workspace."""
+        with self._conn() as conn:
+            rows = conn.execute(
+                "SELECT payload_json, last_status, last_summary FROM process_chains WHERE workspace_id = ? ORDER BY updated_at DESC",
+                (workspace_id,),
+            ).fetchall()
+        out = []
+        for r in rows:
+            p = json.loads(r["payload_json"])
+            p["last_status"] = r["last_status"]
+            p["last_summary"] = r["last_summary"]
+            out.append(p)
+        return out
+
+    def get_process_chain(self, process_id: str) -> dict[str, object]:
+        """Retrieve a Process chain by ID."""
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT payload_json, last_status, last_summary FROM process_chains WHERE id = ?",
+                (process_id,),
+            ).fetchone()
+        if row is None:
+            raise ResourceNotFoundError(f"Процесс '{process_id}' не найден")
+        p = json.loads(row["payload_json"])
+        p["last_status"] = row["last_status"]
+        p["last_summary"] = row["last_summary"]
+        return p
+
+    def update_process_chain_status(self, process_id: str, status: str, summary: str) -> None:
+        """Update execution status and summary of a Process chain."""
+        now = datetime.now(UTC).isoformat()
+        with self._conn() as conn:
+            conn.execute(
+                "UPDATE process_chains SET last_status = ?, last_summary = ?, updated_at = ? WHERE id = ?",
+                (status, summary, now, process_id),
+            )
+
     @staticmethod
     def get_postgres_migration_ddl() -> str:
         """Return PostgreSQL production SaaS migration DDL equivalent for OptiForge schema."""
@@ -1424,5 +1545,7 @@ class OptiForgeRepository:
             "CREATE TABLE IF NOT EXISTS universal_jobs (job_id VARCHAR(64) PRIMARY KEY, workspace_id VARCHAR(64) NOT NULL DEFAULT 'default', kind VARCHAR(32) NOT NULL, status VARCHAR(32) NOT NULL, result_json JSONB, error TEXT, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), finished_at TIMESTAMPTZ);\n"
             "CREATE TABLE IF NOT EXISTS comments (id BIGSERIAL PRIMARY KEY, workspace_id VARCHAR(64) NOT NULL DEFAULT 'default', entity_type VARCHAR(32) NOT NULL, entity_id VARCHAR(64) NOT NULL, cell_key TEXT NOT NULL DEFAULT '', author VARCHAR(128) NOT NULL, body TEXT NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW());\n"
             "CREATE TABLE IF NOT EXISTS sync_pipelines (id VARCHAR(64) PRIMARY KEY, workspace_id VARCHAR(64) NOT NULL DEFAULT 'default', name TEXT NOT NULL, payload_json JSONB NOT NULL, last_run_at TIMESTAMPTZ, last_status VARCHAR(32) NOT NULL DEFAULT 'IDLE', last_summary TEXT NOT NULL DEFAULT '', created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW());\n"
+            "CREATE TABLE IF NOT EXISTS ux_dashboards (id VARCHAR(64) PRIMARY KEY, workspace_id VARCHAR(64) NOT NULL DEFAULT 'default', name TEXT NOT NULL, payload_json JSONB NOT NULL, updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW());\n"
+            "CREATE TABLE IF NOT EXISTS process_chains (id VARCHAR(64) PRIMARY KEY, workspace_id VARCHAR(64) NOT NULL DEFAULT 'default', name TEXT NOT NULL, payload_json JSONB NOT NULL, last_status VARCHAR(32) NOT NULL DEFAULT 'IDLE', last_summary TEXT NOT NULL DEFAULT '', updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW());\n"
             "CREATE TABLE IF NOT EXISTS audit_trail (id BIGSERIAL PRIMARY KEY, workspace_id VARCHAR(64) NOT NULL DEFAULT 'default', entity_type VARCHAR(32) NOT NULL, entity_id VARCHAR(64) NOT NULL, actor VARCHAR(128) NOT NULL, action VARCHAR(32) NOT NULL, field TEXT NOT NULL DEFAULT '', old_value TEXT NOT NULL DEFAULT '', new_value TEXT NOT NULL DEFAULT '', created_at TIMESTAMPTZ NOT NULL DEFAULT NOW());"
         )

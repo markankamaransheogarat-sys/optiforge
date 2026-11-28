@@ -190,6 +190,7 @@ def test_real_browser_e2e_cockpit_universal_bom_blackouts_gantt(tmp_path: Path) 
             page.click("#btn-hc-save")
             page.wait_for_selector("#hc-results-box:not(.hidden)", timeout=8000)
             assert "OPTIMAL" in page.inner_text("#hc-res-status")
+            assert page.locator("#hc-time-rollup-tbody tr").count() >= 3
             assert page.locator("#hc-rollup-tbody tr").count() >= 3
             assert page.locator("#hc-hierarchy-tbody tr").count() >= 4
             assert page.locator("#hc-cells-tbody tr").count() == 24
@@ -245,6 +246,18 @@ def test_real_browser_e2e_cockpit_universal_bom_blackouts_gantt(tmp_path: Path) 
             page.fill("#cmd-palette-input", "Ганта")
             page.press("#cmd-palette-input", "Enter")
             page.wait_for_selector("#sheet-gantt.active", timeout=5000)
+
+            # 3f) UX Dashboard Builder & Process/Action Chains
+            page.click('.wb-tab[data-sheet="ux"]')
+            page.wait_for_selector("#ux-widgets-canvas", timeout=5000)
+            w_before = page.locator("#ux-widgets-canvas > div").count()
+            page.fill("#ux-widget-title", "KPI из E2E")
+            page.click("#btn-ux-add-widget")
+            assert page.locator("#ux-widgets-canvas > div").count() == w_before + 1
+            page.click("#btn-ux-save-dash")
+            page.click("#btn-ux-run-proc")
+            page.wait_for_selector("#ux-proc-report:not(.hidden)", timeout=10000)
+            assert "[OK]" in page.inner_text("#ux-proc-report")
 
             # 4) Verify D01.01 audit logs populated & responsive layout has zero desktop/mobile overflow
             page.click('.wb-tab[data-sheet="d01"]')

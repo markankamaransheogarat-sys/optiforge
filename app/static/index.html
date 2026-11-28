@@ -2285,7 +2285,9 @@
                     <th>Тип</th>
                     <th>LB .. UB</th>
                     <th>Obj / Default</th>
-                    <th>Rolling (Приток / Отток / Нач.) или Формула</th>
+                    <th>Summary</th>
+                    <th>RO Периоды (DCA)</th>
+                    <th>Rolling / Формула (AST + Время)</th>
                     <th></th>
                   </tr>
                 </thead>
@@ -2444,6 +2446,18 @@
 
             <div style="margin-bottom: 10px">
               <h4 style="margin: 0 0 6px; font-size: 12.5px">
+                Шкала времени (Месяцы → Кварталы → Итого год FY)
+              </h4>
+              <div class="table-wrap" style="max-height: 150px">
+                <table class="grid-table">
+                  <thead id="hc-time-rollup-head"></thead>
+                  <tbody id="hc-time-rollup-tbody"></tbody>
+                </table>
+              </div>
+            </div>
+
+            <div style="margin-bottom: 10px">
+              <h4 style="margin: 0 0 6px; font-size: 12.5px">
                 Иерархическая свёртка измерений (Parent-Child Rollups)
               </h4>
               <div class="table-wrap" style="max-height: 150px">
@@ -2480,7 +2494,21 @@
                   <h4 style="margin: 0; font-size: 12.5px">
                     Сетка гиперкуба (редактируемая + Ctrl+V из Excel)
                   </h4>
-                  <div style="display: flex; gap: 4px; align-items: center">
+                  <div
+                    style="
+                      display: flex;
+                      gap: 4px;
+                      align-items: center;
+                      flex-wrap: wrap;
+                    "
+                  >
+                    <select
+                      id="hc-slice-filter"
+                      class="ctrl-select small mono"
+                      title="Фильтр контекста по срезу (Slice Context)"
+                    >
+                      <option value="ALL">Все срезы</option>
+                    </select>
                     <select
                       id="hc-edit-mode"
                       class="ctrl-select small mono"
@@ -2551,6 +2579,134 @@
           </div>
         </div>
       </section>
+
+      <!-- ЛИСТ 10: КОНСТРУКТОР UX-ДАШБОРДОВ И ЦЕПОЧЕК ПРОЦЕССОВ (OPTIMACROS UX BUILDER) -->
+      <section id="sheet-ux" class="sheet-panel">
+        <div class="two-col">
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h3>Конструктор UX-дашбордов</h3>
+                <p class="card-sub">
+                  Соберите свой управленческий экран из KPI-карточек, таблиц
+                  гиперкуба, узких мест и кнопок запуска процессов.
+                </p>
+              </div>
+              <div style="display: flex; gap: 6px; flex-wrap: wrap">
+                <select id="ux-dash-select" class="ctrl-select small"></select>
+                <button id="btn-ux-new-dash" class="btn btn-outline small">
+                  + Дашборд
+                </button>
+                <button id="btn-ux-save-dash" class="btn btn-charcoal small">
+                  💾 Сохранить UX
+                </button>
+              </div>
+            </div>
+            <div
+              style="
+                display: flex;
+                gap: 6px;
+                flex-wrap: wrap;
+                align-items: center;
+                margin-bottom: 10px;
+              "
+            >
+              <input
+                id="ux-dash-name"
+                class="ctrl-input small"
+                style="flex: 1; min-width: 160px"
+                placeholder="Название UX-дашборда"
+              />
+              <select id="ux-widget-kind" class="ctrl-select small">
+                <option value="kpi_card">KPI-карточка куба</option>
+                <option value="hypercube_table">Таблица гиперкуба</option>
+                <option value="bottlenecks">Топ узких горлышек</option>
+                <option value="action_button">Кнопка процесса</option>
+              </select>
+              <input
+                id="ux-widget-title"
+                class="ctrl-input small"
+                style="width: 170px"
+                placeholder="Заголовок виджета"
+              />
+              <button id="btn-ux-add-widget" class="btn btn-primary small">
+                + Виджет
+              </button>
+            </div>
+            <div
+              id="ux-widgets-canvas"
+              style="
+                display: grid;
+                grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+                gap: 10px;
+              "
+            ></div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h3>Процессы и цепочки действий (Action Chains)</h3>
+                <p class="card-sub">
+                  Многошаговые сценарии автоматизации: DQ-аудит → IBP-каскад →
+                  Пересчёт кубов HiGHS → ERP Sync.
+                </p>
+              </div>
+              <div style="display: flex; gap: 6px; flex-wrap: wrap">
+                <select id="ux-proc-select" class="ctrl-select small"></select>
+                <button id="btn-ux-run-proc" class="btn btn-primary small">
+                  ▶ Запустить процесс
+                </button>
+              </div>
+            </div>
+            <div
+              style="
+                display: flex;
+                gap: 6px;
+                flex-wrap: wrap;
+                align-items: center;
+                margin-bottom: 8px;
+              "
+            >
+              <input
+                id="ux-proc-name"
+                class="ctrl-input small"
+                style="flex: 1; min-width: 160px"
+                placeholder="Название процесса"
+              />
+              <select id="ux-step-type" class="ctrl-select small">
+                <option value="run_dq_audit">1. Data Quality Audit</option>
+                <option value="run_ibp_cascade">2. IBP-каскад холдинга</option>
+                <option value="solve_hypercube">3. Пересчёт гиперкуба</option>
+                <option value="run_erp_pipeline">4. ERP Sync Write-Back</option>
+              </select>
+              <button id="btn-ux-add-step" class="btn btn-outline small">
+                + Шаг
+              </button>
+              <button id="btn-ux-save-proc" class="btn btn-charcoal small">
+                💾 Сохранить
+              </button>
+            </div>
+            <div
+              class="table-wrap"
+              style="max-height: 180px; margin-bottom: 10px"
+            >
+              <table class="grid-table">
+                <thead>
+                  <tr>
+                    <th>#</th>
+                    <th>Тип действия</th>
+                    <th>Описание шага</th>
+                    <th></th>
+                  </tr>
+                </thead>
+                <tbody id="ux-proc-steps-tbody"></tbody>
+              </table>
+            </div>
+            <div id="ux-proc-report" class="ai-brief-box hidden"></div>
+          </div>
+        </div>
+      </section>
     </main>
 
     <!-- Нижняя панель листов рабочей книги (как в Optimacros / Excel) -->
@@ -2574,6 +2730,7 @@
         Конструктор бизнеса (MILP)
       </button>
       <button class="wb-tab" data-sheet="hypercube">🧊 Кубы N-D и Граф</button>
+      <button class="wb-tab" data-sheet="ux">🧩 Конструктор UX</button>
     </footer>
 
     <!-- Модалка маппинга Excel/CSV -->

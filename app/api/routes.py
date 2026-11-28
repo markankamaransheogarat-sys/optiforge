@@ -130,6 +130,13 @@ from app.universal.sensitivity import (
     analyze_universal_sensitivity,
 )
 from app.universal.solver import list_universal_templates, solve_universal_model
+from app.universal.ux_builder import (
+    ProcessChainSpec,
+    ProcessExecutionReport,
+    UxDashboardSpec,
+    default_ux_items,
+    execute_process_chain,
+)
 from app.universal.variance import (
     HypercubeVarianceRequest,
     HypercubeVarianceResponse,
@@ -2090,6 +2097,83 @@ async def system_runtime_diagnostics(request: Request) -> dict[str, Any]:
         "active_aps_jobs": len(job_mgr.jobs),
         "disk_free_gb": round(disk.free / (1024**3), 2),
     }
+
+
+# --- Optimacros-Style UX Dashboard Builder & Process/Action Chains ---
+
+
+@router.get("/ux/dashboards")
+async def list_ux_dashboards_endpoint(request: Request) -> list[dict[str, Any]]:
+    """List saved custom UX dashboards in active workspace (with starter default)."""
+    _, repo, _, _ = _deps(request)
+    ws = _workspace_id(request)
+    items = repo.list_ux_dashboards(workspace_id=ws)
+    if not items:
+        starter = default_ux_items(ws)["dashboard"].model_dump()
+        items = [repo.save_ux_dashboard(starter)]
+    return items
+
+
+@router.post("/ux/dashboards")
+async def save_ux_dashboard_endpoint(req: UxDashboardSpec, request: Request) -> dict[str, Any]:
+    """Create or update a custom UX dashboard layout."""
+    _, repo, _, _ = _deps(request)
+    ws = _workspace_id(request)
+    payload = req.model_dump()
+    payload["workspace_id"] = ws
+    return repo.save_ux_dashboard(payload)
+
+
+@router.delete("/ux/dashboards/{dash_id}")
+async def delete_ux_dashboard_endpoint(dash_id: str, request: Request) -> dict[str, str]:
+    """Delete a custom UX dashboard."""
+    _, repo, _, _ = _deps(request)
+    repo.delete_ux_dashboard(dash_id)
+    return {"deleted": dash_id}
+
+
+@router.get("/ux/processes")
+async def list_ux_processes_endpoint(request: Request) -> list[dict[str, Any]]:
+    """List saved multi-step Process/Action chains (with starter default)."""
+    _, repo, _, _ = _deps(request)
+    ws = _workspace_id(request)
+    items = repo.list_process_chains(workspace_id=ws)
+    if not items:
+        starter = default_ux_items(ws)["process"].model_dump()
+        items = [repo.save_process_chain(starter)]
+    return items
+
+
+@router.post("/ux/processes")
+async def save_ux_process_endpoint(req: ProcessChainSpec, request: Request) -> dict[str, Any]:
+    """Create or update a multi-step Process/Action chain."""
+    _, repo, _, _ = _deps(request)
+    ws = _workspace_id(request)
+    payload = req.model_dump()
+    payload["workspace_id"] = ws
+    return repo.save_process_chain(payload)
+
+
+@router.post("/ux/processes/{process_id}/run")
+async def run_ux_process_endpoint(process_id: str, request: Request) -> ProcessExecutionReport:
+    """Execute a saved Process/Action chain end-to-end."""
+    settings, repo, policy, _ = _deps(request)
+    ws = _workspace_id(request)
+    actor = getattr(request.state, "actor_username", "planner@optiforge.local")
+    raw = repo.get_process_chain(process_id)
+    chain = ProcessChainSpec.model_validate(raw)
+    rep = await execute_process_chain(chain, settings, repo, policy, workspace_id=ws, actor=actor)
+    await _event_bus(request).broadcast(
+        ws,
+        "erp_pipeline_run",
+        {
+            "pipeline_id": process_id,
+            "pipeline_name": chain.name,
+            "summary": f"{rep.status} ({len(rep.steps)} шагов)",
+            "actor": actor,
+        },
+    )
+    return rep
 
 
 @ws_router.websocket("/ws/workspace")

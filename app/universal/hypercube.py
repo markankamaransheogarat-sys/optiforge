@@ -34,6 +34,8 @@ class DimensionSpec(BaseModel):
     name: str = Field(..., min_length=1, max_length=100)
     members: list[str] = Field(..., min_length=1, max_length=40)
     parent_map: dict[str, str] = Field(default_factory=dict)
+    properties: dict[str, dict[str, float | str | bool]] = Field(default_factory=dict)
+    subsets: dict[str, list[str]] = Field(default_factory=dict)
 
 
 class CubeLinkSpec(BaseModel):
@@ -55,18 +57,22 @@ class CubeMeasureSpec(BaseModel):
     name: str = Field(..., min_length=1, max_length=120)
     kind: Literal["decision", "rolling_stock", "parameter", "formula"] = "decision"
     var_type: Literal["continuous", "integer", "binary"] = "continuous"
+    data_type: Literal["number", "boolean", "text"] = "number"
+    summary_method: Literal["sum", "average", "min", "max", "none"] = "sum"
     unit: str = Field(default="ед.", max_length=32)
     lower_bound: float = 0.0
     upper_bound: float = 1e6
     obj_coeff: float = 0.0
     default_value: float = 0.0
+    read_only_periods: list[str] = Field(default_factory=list)
+    dca_driver_measure: str | None = None
     # Multi-period carryover linkage for rolling_stock measures:
     # STOCK[t] = STOCK[t-1] + INFLOW[t] - OUTFLOW[t]
     inflow_measure: str | None = None
     outflow_measure: str | None = None
     extra_terms: dict[str, float] = Field(default_factory=dict)
     initial_stock: dict[str, float] = Field(default_factory=dict)
-    # Safe AST arithmetic expression referencing other measure IDs for kind='formula'
+    # Safe AST arithmetic / time / conditional expression for kind='formula'
     formula_expr: str = ""
 
 
@@ -94,7 +100,9 @@ class HypercubeModel(BaseModel):
     description: str = Field(default="", max_length=500)
     sense: Literal["maximize", "minimize"] = "maximize"
     periods: list[str] = Field(default_factory=lambda: ["M1", "M2", "M3", "M4", "M5", "M6"])
+    period_parents: dict[str, str] = Field(default_factory=dict)
     dimensions: list[DimensionSpec] = Field(default_factory=list)
+    active_subsets: dict[str, str] = Field(default_factory=dict)
     measures: list[CubeMeasureSpec] = Field(..., min_length=1)
     constraints: list[CubeRuleConstraint] = Field(default_factory=list)
     # Optional cell overrides:
@@ -127,11 +135,31 @@ class HypercubeSolveResponse(BaseModel):
     periods: list[str]
     slices: list[str]
     period_totals: list[dict[str, float | str]]
+    time_rollups: list[dict[str, float | str]] = Field(default_factory=list)
     hierarchy_rollups: list[dict[str, float | str]] = Field(default_factory=list)
+    dca_matrix: dict[str, Literal["WRITE", "READ", "HIDDEN"]] = Field(default_factory=dict)
     cells: list[HypercubeCellResult]
     binding_bottlenecks: list[UniversalConstraintResult]
     infeasibility_diagnostics: list[InfeasibilityDiagnostic] = Field(default_factory=list)
     applied_cube_links: list[str] = Field(default_factory=list)
+
+
+def _has_override(
+    overrides: dict[str, float],
+    prefix: str,
+    measure_id: str,
+    slice_key: str,
+    period: str,
+) -> float | None:
+    for key in (
+        f"{prefix}|{measure_id}|{slice_key}|{period}",
+        f"{prefix}|{measure_id}|{slice_key}|*",
+        f"{prefix}|{measure_id}|*|{period}",
+        f"{prefix}|{measure_id}",
+    ):
+        if key in overrides:
+            return float(overrides[key])
+    return None
 
 
 def _resolve_override(
@@ -142,15 +170,32 @@ def _resolve_override(
     period: str,
     default_val: float,
 ) -> float:
-    for key in (
-        f"{prefix}|{measure_id}|{slice_key}|{period}",
-        f"{prefix}|{measure_id}|{slice_key}|*",
-        f"{prefix}|{measure_id}|*|{period}",
-        f"{prefix}|{measure_id}",
-    ):
-        if key in overrides:
-            return float(overrides[key])
-    return float(default_val)
+    hit = _has_override(overrides, prefix, measure_id, slice_key, period)
+    return hit if hit is not None else float(default_val)
+
+
+def _aggregate_series(vals: list[float], method: str) -> float:
+    if not vals or method == "none":
+        return 0.0
+    if method == "average":
+        return round(sum(vals) / len(vals), 4)
+    if method == "min":
+        return round(min(vals), 4)
+    if method == "max":
+        return round(max(vals), 4)
+    return round(sum(vals), 4)
+
+
+def _infer_period_parents(periods: list[str], explicit: dict[str, str]) -> dict[str, str]:
+    """Map periods to Quarters (e.g. Q1..Q4) if explicit mapping not supplied."""
+    out: dict[str, str] = {}
+    for idx, per in enumerate(periods):
+        if per in explicit and explicit[per]:
+            out[per] = explicit[per]
+        else:
+            q_num = (idx // 3) + 1
+            out[per] = f"Q{q_num}"
+    return out
 
 
 def compile_and_solve_hypercube(cube: HypercubeModel) -> HypercubeSolveResponse:
@@ -159,7 +204,18 @@ def compile_and_solve_hypercube(cube: HypercubeModel) -> HypercubeSolveResponse:
         raise DatasetValidationError("Гиперкуб должен содержать хотя бы 1 период планирования")
 
     if cube.dimensions:
-        dim_lists = [d.members for d in cube.dimensions]
+        dim_lists: list[list[str]] = []
+        for d in cube.dimensions:
+            sub_name = cube.active_subsets.get(d.id)
+            if sub_name and sub_name in d.subsets:
+                sub_members = [m for m in d.subsets[sub_name] if m in d.members]
+                if not sub_members:
+                    raise DatasetValidationError(
+                        f"Сабсет '{sub_name}' измерения '{d.id}' не содержит допустимых элементов"
+                    )
+                dim_lists.append(sub_members)
+            else:
+                dim_lists.append(d.members)
         slice_tuples = list(itertools.product(*dim_lists))
         slices = ["|".join(tup) for tup in slice_tuples]
     else:
@@ -174,6 +230,17 @@ def compile_and_solve_hypercube(cube: HypercubeModel) -> HypercubeSolveResponse:
     measure_by_id = {m.id: m for m in cube.measures}
     if len(measure_by_id) != len(cube.measures):
         raise DatasetValidationError("Обнаружены дублирующиеся ID показателей в гиперкубе")
+
+    # Enforce DCA write protection on read_only_periods for explicit VAL/UB/LB overrides
+    for ov_key in cube.cell_overrides:
+        parts = ov_key.split("|")
+        if len(parts) == 4 and parts[0] in ("VAL", "UB", "LB"):
+            _, mid, sk, per = parts
+            m_spec = measure_by_id.get(mid)
+            if m_spec and per in m_spec.read_only_periods:
+                raise DatasetValidationError(
+                    f"DCA запрет записи: ячейка {mid}[{sk}, {per}] закрыта для редактирования"
+                )
 
     solver_vars: list[DecisionVariable] = []
     # Map (measure_id, slice_key, period_idx) -> DecisionVariable.id
@@ -196,6 +263,10 @@ def compile_and_solve_hypercube(cube: HypercubeModel) -> HypercubeSolveResponse:
                 vid = f"{_slug(m.id)}_S{s_idx}_{s_slug}_T{t_idx}"
                 lb = _resolve_override(cube.cell_overrides, "LB", m.id, s_key, per, m.lower_bound)
                 ub = _resolve_override(cube.cell_overrides, "UB", m.id, s_key, per, m.upper_bound)
+                fixed_val = _has_override(cube.cell_overrides, "VAL", m.id, s_key, per)
+                if fixed_val is not None:
+                    lb = fixed_val
+                    ub = fixed_val
                 if ub < lb:
                     raise DatasetValidationError(
                         f"В ячейке {m.id}[{s_key}, {per}] upper_bound ({ub}) < lower_bound ({lb})"
@@ -379,16 +450,20 @@ def compile_and_solve_hypercube(cube: HypercubeModel) -> HypercubeSolveResponse:
     solved = solve_universal_model(u_model)
     val_by_vid = {vr.id: vr.value for vr in solved.variables}
 
-    # Unpivot solution back into multi-dimensional slice x period cells + evaluate formula rows
-    cells: list[HypercubeCellResult] = []
-    period_totals_map: dict[int, dict[str, float]] = {
-        ti: {m.id: 0.0 for m in cube.measures} for ti in range(len(cube.periods))
-    }
-
+    # Unpivot solution into grid[s_key][t_idx], then run chronological + cross-slice formulas
     formula_measures = [m for m in cube.measures if m.kind == "formula"]
-
+    props_by_slice: dict[str, dict[str, float | str | bool]] = {}
     for s_key in slices:
-        for t_idx, per in enumerate(cube.periods):
+        merged_props: dict[str, float | str | bool] = {}
+        parts = s_key.split("|")
+        for d_idx, dim in enumerate(cube.dimensions):
+            if d_idx < len(parts) and parts[d_idx] in dim.properties:
+                merged_props.update(dim.properties[parts[d_idx]])
+        props_by_slice[s_key] = merged_props
+
+    grid: dict[str, dict[int, dict[str, float]]] = {s_key: {} for s_key in slices}
+    for s_key in slices:
+        for t_idx in range(len(cube.periods)):
             row_vals: dict[str, float] = {}
             for m in cube.measures:
                 if m.kind == "parameter":
@@ -396,17 +471,43 @@ def compile_and_solve_hypercube(cube: HypercubeModel) -> HypercubeSolveResponse:
                 elif m.kind in ("decision", "rolling_stock"):
                     vid = var_id_map[(m.id, s_key, t_idx)]
                     row_vals[m.id] = round(val_by_vid.get(vid, 0.0), 4)
+            grid[s_key][t_idx] = row_vals
 
-            # Evaluate derived formula rows sequentially using safe AST evaluator
+    # Pass 2: evaluate Optimacros-style multi-dimensional & time formulas chronologically
+    for t_idx in range(len(cube.periods)):
+        rows_at_t = [grid[sk][t_idx] for sk in slices]
+        for s_key in slices:
+            row_vals = grid[s_key][t_idx]
             for fm in formula_measures:
                 if fm.formula_expr.strip():
-                    val = evaluate_safe_formula(fm.formula_expr, row_vals)
+                    val = evaluate_safe_formula(
+                        fm.formula_expr,
+                        row_vals,
+                        period_idx=t_idx,
+                        periods=cube.periods,
+                        series_by_period=grid[s_key],
+                        all_slice_rows=rows_at_t,
+                        slice_props=props_by_slice[s_key],
+                    )
                     row_vals[fm.id] = round(val, 4)
                 else:
                     row_vals[fm.id] = 0.0
 
-            for mid, mv in row_vals.items():
-                period_totals_map[t_idx][mid] = round(period_totals_map[t_idx][mid] + mv, 4)
+    cells: list[HypercubeCellResult] = []
+    dca_matrix: dict[str, Literal["WRITE", "READ", "HIDDEN"]] = {}
+    period_buckets: dict[int, dict[str, list[float]]] = {
+        ti: {m.id: [] for m in cube.measures} for ti in range(len(cube.periods))
+    }
+
+    for s_key in slices:
+        for t_idx, per in enumerate(cube.periods):
+            row_vals = grid[s_key][t_idx]
+            for m in cube.measures:
+                period_buckets[t_idx][m.id].append(row_vals.get(m.id, 0.0))
+                is_ro = m.kind == "formula" or per in m.read_only_periods
+                if not is_ro and m.dca_driver_measure:
+                    is_ro = float(row_vals.get(m.dca_driver_measure, 0.0)) <= 0.0
+                dca_matrix[f"{m.id}|{s_key}|{per}"] = "READ" if is_ro else "WRITE"
 
             cells.append(
                 HypercubeCellResult(
@@ -420,31 +521,57 @@ def compile_and_solve_hypercube(cube: HypercubeModel) -> HypercubeSolveResponse:
     period_totals: list[dict[str, float | str]] = []
     for t_idx, per in enumerate(cube.periods):
         rec: dict[str, float | str] = {"period": per}
-        rec.update(period_totals_map[t_idx])
+        for m in cube.measures:
+            rec[m.id] = _aggregate_series(period_buckets[t_idx][m.id], m.summary_method)
         period_totals.append(rec)
 
-    # Hierarchical Parent-Child Dimension Rollups (aggregate leaf slices across all periods into parent buckets)
+    # Multi-level Time Scale Rollup (Months -> Quarters -> Year) using Blueprint summary_method
+    p_parents = _infer_period_parents(cube.periods, cube.period_parents)
+    quarter_order = list(dict.fromkeys(p_parents.values()))
+    time_rollups: list[dict[str, float | str]] = []
+    for q_lbl in quarter_order:
+        q_idxs = [ti for ti, p in enumerate(cube.periods) if p_parents.get(p) == q_lbl]
+        q_rec: dict[str, float | str] = {"level": "Quarter", "label": q_lbl}
+        for m in cube.measures:
+            q_vals = [grid[sk][ti].get(m.id, 0.0) for sk in slices for ti in q_idxs]
+            # Per-period totals summed or averaged cleanly over the quarter
+            if m.summary_method in ("average", "min", "max"):
+                q_rec[m.id] = _aggregate_series(q_vals, m.summary_method)
+            elif m.summary_method == "none":
+                q_rec[m.id] = 0.0
+            else:
+                q_rec[m.id] = round(sum(q_vals), 4)
+        time_rollups.append(q_rec)
+
+    fy_rec: dict[str, float | str] = {"level": "Year", "label": "Итого год (FY)"}
+    for m in cube.measures:
+        all_vals = [grid[sk][ti].get(m.id, 0.0) for sk in slices for ti in range(len(cube.periods))]
+        fy_rec[m.id] = _aggregate_series(all_vals, m.summary_method)
+    time_rollups.append(fy_rec)
+
+    # Hierarchical Parent-Child Dimension Rollups respecting Blueprint summary_method
     hierarchy_rollups: list[dict[str, float | str]] = []
     if cube.dimensions:
         for d_idx, dim in enumerate(cube.dimensions):
             if not dim.parent_map:
                 continue
-            by_parent: dict[str, dict[str, float]] = {}
+            by_parent: dict[str, dict[str, list[float]]] = {}
             for cell in cells:
                 parts = cell.slice_key.split("|")
                 if d_idx < len(parts):
                     member = parts[d_idx]
                     parent = dim.parent_map.get(member)
                     if parent:
-                        bucket = by_parent.setdefault(parent, {m.id: 0.0 for m in cube.measures})
+                        bucket = by_parent.setdefault(parent, {m.id: [] for m in cube.measures})
                         for mid, mv in cell.values.items():
-                            bucket[mid] = round(bucket[mid] + mv, 4)
-            for p_name, totals in by_parent.items():
+                            bucket[mid].append(mv)
+            for p_name, vals_map in by_parent.items():
                 h_rec: dict[str, float | str] = {
                     "dimension": dim.name,
                     "parent_group": p_name,
                 }
-                h_rec.update(totals)
+                for m in cube.measures:
+                    h_rec[m.id] = _aggregate_series(vals_map[m.id], m.summary_method)
                 hierarchy_rollups.append(h_rec)
 
     binding = [c for c in solved.constraints if c.is_binding][:12]
@@ -462,7 +589,9 @@ def compile_and_solve_hypercube(cube: HypercubeModel) -> HypercubeSolveResponse:
         periods=cube.periods,
         slices=slices,
         period_totals=period_totals,
+        time_rollups=time_rollups,
         hierarchy_rollups=hierarchy_rollups,
+        dca_matrix=dca_matrix,
         cells=cells,
         binding_bottlenecks=binding,
         infeasibility_diagnostics=solved.infeasibility_diagnostics,

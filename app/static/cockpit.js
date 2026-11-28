@@ -1087,6 +1087,7 @@
     });
     byId("btn-dq-autofix")?.addEventListener("click", runDqAutofix);
     loadControlTowerAlerts();
+    loadUxBuilder();
     connectWorkspaceRealtimeWs();
   }
 
@@ -1443,6 +1444,16 @@
                 <input type="number" step="0.1" class="cell-edit mono" style="min-width:65px" data-hm-i="${idx}" data-hm-f="upper_bound" value="${m.upper_bound}" />
               </td>
               <td><input type="number" step="0.1" class="cell-edit mono" data-hm-i="${idx}" data-hm-f="${m.kind === "parameter" ? "default_value" : "obj_coeff"}" value="${m.kind === "parameter" ? m.default_value : m.obj_coeff}" /></td>
+              <td>
+                <select class="cell-edit mono" data-hm-i="${idx}" data-hm-f="summary_method" title="Blueprint метод сворачивания по иерархии/времени">
+                  <option value="sum" ${(m.summary_method || "sum") === "sum" ? "selected" : ""}>SUM</option>
+                  <option value="average" ${m.summary_method === "average" ? "selected" : ""}>AVG</option>
+                  <option value="min" ${m.summary_method === "min" ? "selected" : ""}>MIN</option>
+                  <option value="max" ${m.summary_method === "max" ? "selected" : ""}>MAX</option>
+                  <option value="none" ${m.summary_method === "none" ? "selected" : ""}>NONE</option>
+                </select>
+              </td>
+              <td><input class="cell-edit mono" style="max-width:95px" data-hm-i="${idx}" data-hm-f="read_only_periods" value="${esc((m.read_only_periods || []).join(","))}" placeholder="напр. M1" title="Закрытые периоды (DCA Read-Only через запятую)" /></td>
               <td>${extra}</td>
               <td><button class="btn btn-outline small" data-hm-del="${idx}">✕</button></td>
             </tr>
@@ -1462,6 +1473,11 @@
             ].includes(f)
           ) {
             m[f] = Number(inp.value) || 0;
+          } else if (f === "read_only_periods") {
+            m.read_only_periods = inp.value
+              .split(",")
+              .map((s) => s.trim())
+              .filter(Boolean);
           } else if (f === "initial_stock") {
             try {
               m.initial_stock = JSON.parse(inp.value || "{}");
@@ -1805,9 +1821,43 @@
         .join("");
     }
 
+    const th = byId("hc-time-rollup-head");
+    const tb = byId("hc-time-rollup-tbody");
+    if (th && tb) {
+      const mIds = measures.map((m) => m.id);
+      th.innerHTML = `<tr><th>Уровень</th><th>Горизонт / Итог</th>${mIds.map((id) => `<th class="mono">${esc(id)}</th>`).join("")}</tr>`;
+      tb.innerHTML = (res.time_rollups || [])
+        .map(
+          (trItem) => `
+          <tr>
+            <td><span class="tag ${trItem.level === "Year" ? "tag-ok" : "tag-neutral"} mono">${esc(trItem.level)}</span></td>
+            <td><strong>${esc(trItem.label)}</strong></td>
+            ${mIds.map((id) => `<td class="mono">${fmtCost(trItem[id])}</td>`).join("")}
+          </tr>
+        `,
+        )
+        .join("");
+    }
+
+    const sf = byId("hc-slice-filter");
+    if (sf) {
+      const prevSf = sf.value || "ALL";
+      const sliceOpts = ["ALL", ...(res.slices || [])];
+      sf.innerHTML = sliceOpts
+        .map(
+          (s) =>
+            `<option value="${esc(s)}">${s === "ALL" ? "Все срезы" : esc(s)}</option>`,
+        )
+        .join("");
+      if (sliceOpts.includes(prevSf)) sf.value = prevSf;
+      sf.onchange = () =>
+        lastHypercubeResult && renderHypercubeResults(lastHypercubeResult);
+    }
+
     const ch = byId("hc-cells-head");
     const cb = byId("hc-cells-tbody");
     if (ch && cb) {
+      renderUxDashboardCanvas();
       const mIds = measures.map((m) => m.id);
       const editableSet = new Set(
         measures
@@ -1815,8 +1865,13 @@
           .map((m) => m.id),
       );
       const ov = activeCube?.cell_overrides || {};
+      const dca = res.dca_matrix || {};
+      const activeFilter = byId("hc-slice-filter")?.value || "ALL";
+      const filteredCells = (res.cells || []).filter(
+        (c) => activeFilter === "ALL" || c.slice_key === activeFilter,
+      );
       ch.innerHTML = `<tr><th>Срез (Dimension)</th><th>Период</th>${mIds.map((id) => `<th class="mono">${esc(id)}</th>`).join("")}</tr>`;
-      cb.innerHTML = (res.cells || [])
+      cb.innerHTML = filteredCells
         .map(
           (cell, rIdx) => `
           <tr>
@@ -1825,20 +1880,22 @@
             ${mIds
               .map((id, cIdx) => {
                 const rawVal = cell.values[id] ?? 0;
+                const dcaMode =
+                  dca[`${id}|${cell.slice_key}|${cell.period}`] || "WRITE";
                 if (!editableSet.has(id)) {
                   return `<td class="mono">${fmtCost(rawVal)}</td>`;
+                }
+                if (dcaMode !== "WRITE") {
+                  return `<td class="mono muted" title="Закрыто правилом DCA (Read-Only)">🔒 ${fmtCost(rawVal)}</td>`;
                 }
                 const hasOv = ["VAL", "UB", "LB"].some(
                   (pfx) =>
                     `${pfx}|${id}|${cell.slice_key}|${cell.period}` in ov,
                 );
-                const cls = hasOv
-                  ? "cell-edit mono hc-cell-input"
-                  : "cell-edit mono hc-cell-input";
                 const style = hasOv
                   ? "background:#eff6ff;border-color:#2563eb;font-weight:600;"
                   : "";
-                return `<td><input class="${cls}" type="number" step="any" style="${style}min-width:74px" data-r="${rIdx}" data-c="${cIdx}" data-measure="${esc(id)}" data-slice="${esc(cell.slice_key)}" data-period="${esc(cell.period)}" value="${Number(rawVal).toFixed(2).replace(/\.00$/, "")}" /></td>`;
+                return `<td><input class="cell-edit mono hc-cell-input" type="number" step="any" style="${style}min-width:74px" data-r="${rIdx}" data-c="${cIdx}" data-measure="${esc(id)}" data-slice="${esc(cell.slice_key)}" data-period="${esc(cell.period)}" value="${Number(rawVal).toFixed(2).replace(/\.00$/, "")}" /></td>`;
               })
               .join("")}
           </tr>
@@ -2757,6 +2814,233 @@
     } catch {
       /* ignore */
     }
+  }
+
+  // ---------- 16. Optimacros UX Dashboard Builder & Process/Action Chains ----------
+  let uxDashboards = [];
+  let activeUxDash = null;
+  let uxProcesses = [];
+  let activeUxProc = null;
+  let uxWired = false;
+
+  function renderUxDashboardCanvas() {
+    const canvas = byId("ux-widgets-canvas");
+    if (!canvas || !activeUxDash) return;
+    if (byId("ux-dash-name"))
+      byId("ux-dash-name").value = activeUxDash.name || "";
+    canvas.innerHTML = "";
+    const widgets = activeUxDash.widgets || [];
+    if (!widgets.length) {
+      canvas.innerHTML =
+        '<div class="muted" style="padding:12px;">Добавьте виджет выше (+ Виджет).</div>';
+      return;
+    }
+    widgets.forEach((w, idx) => {
+      const card = document.createElement("div");
+      card.style.cssText =
+        "border:1px solid var(--border);border-radius:6px;padding:10px;background:#f8fafc;display:flex;flex-direction:column;gap:6px;";
+      let bodyHtml = "";
+      if (w.kind === "kpi_card") {
+        const obj = lastHypercubeResult
+          ? fmtCost(lastHypercubeResult.objective_value)
+          : "Нет расчёта куба";
+        const sub = lastHypercubeResult
+          ? `${lastHypercubeResult.cube_name} • ${lastHypercubeResult.status}`
+          : "Откройте «Кубы N-D» для расчёта";
+        bodyHtml = `<div style="font-size:18px;font-weight:700;" class="mono">${esc(obj)}</div><div class="muted">${esc(sub)}</div>`;
+      } else if (w.kind === "hypercube_table") {
+        const rows = (lastHypercubeResult?.period_totals || []).slice(0, 4);
+        const m0 = activeCube?.measures?.[0]?.id;
+        bodyHtml =
+          rows.length && m0
+            ? `<div class="mono" style="font-size:11.5px;">${rows.map((r) => `${esc(r.period)}: <strong>${fmtCost(r[m0])}</strong>`).join(" | ")}</div>`
+            : '<div class="muted">Нет данных гиперкуба</div>';
+      } else if (w.kind === "bottlenecks") {
+        const bns = (lastHypercubeResult?.binding_bottlenecks || []).slice(
+          0,
+          3,
+        );
+        bodyHtml = bns.length
+          ? `<ul style="margin:0;padding-left:16px;font-size:11.5px;">${bns.map((b) => `<li>${esc(b.name)} (${b.utilization_pct}%)</li>`).join("")}</ul>`
+          : '<div class="muted">Активных узких горлышек пока нет</div>';
+      } else {
+        bodyHtml = `<button class="btn btn-primary small" data-ux-run-proc="1">▶ Запустить активный процесс</button>`;
+      }
+      card.innerHTML = `
+        <div style="display:flex;justify-content:space-between;align-items:center;">
+          <strong style="font-size:12.5px;">${esc(w.title)}</strong>
+          <button class="btn btn-outline small" data-ux-del-w="${idx}" title="Удалить виджет">✕</button>
+        </div>
+        ${bodyHtml}
+      `;
+      card.querySelector("[data-ux-del-w]")?.addEventListener("click", () => {
+        activeUxDash.widgets.splice(idx, 1);
+        renderUxDashboardCanvas();
+      });
+      card
+        .querySelector("[data-ux-run-proc]")
+        ?.addEventListener("click", () => byId("btn-ux-run-proc")?.click());
+      canvas.appendChild(card);
+    });
+  }
+
+  function renderUxProcessSteps() {
+    const tbody = byId("ux-proc-steps-tbody");
+    if (!tbody || !activeUxProc) return;
+    if (byId("ux-proc-name"))
+      byId("ux-proc-name").value = activeUxProc.name || "";
+    const steps = activeUxProc.steps || [];
+    tbody.innerHTML = steps
+      .map(
+        (s, idx) => `
+        <tr>
+          <td class="mono">${idx + 1}</td>
+          <td class="mono">${esc(s.step_type)}</td>
+          <td>${esc(s.label || s.step_type)}</td>
+          <td><button class="btn btn-outline small" data-ux-del-step="${idx}">✕</button></td>
+        </tr>
+      `,
+      )
+      .join("");
+    tbody.querySelectorAll("[data-ux-del-step]").forEach((btn) =>
+      btn.addEventListener("click", () => {
+        activeUxProc.steps.splice(Number(btn.dataset.uxDelStep), 1);
+        renderUxProcessSteps();
+      }),
+    );
+  }
+
+  async function loadUxBuilder() {
+    if (!byId("ux-dash-select")) return;
+    try {
+      const [dashes, procs] = await Promise.all([
+        apiFetch("/api/ux/dashboards"),
+        apiFetch("/api/ux/processes"),
+      ]);
+      uxDashboards = dashes || [];
+      uxProcesses = procs || [];
+      const dSel = byId("ux-dash-select");
+      dSel.innerHTML = uxDashboards
+        .map((d) => `<option value="${esc(d.id)}">${esc(d.name)}</option>`)
+        .join("");
+      activeUxDash = uxDashboards[0] || null;
+      renderUxDashboardCanvas();
+
+      const pSel = byId("ux-proc-select");
+      pSel.innerHTML = uxProcesses
+        .map((p) => `<option value="${esc(p.id)}">${esc(p.name)}</option>`)
+        .join("");
+      activeUxProc = uxProcesses[0] || null;
+      renderUxProcessSteps();
+
+      dSel.onchange = () => {
+        activeUxDash =
+          uxDashboards.find((d) => d.id === dSel.value) || activeUxDash;
+        renderUxDashboardCanvas();
+      };
+      pSel.onchange = () => {
+        activeUxProc =
+          uxProcesses.find((p) => p.id === pSel.value) || activeUxProc;
+        renderUxProcessSteps();
+      };
+    } catch {
+      /* ignore */
+    }
+
+    if (uxWired) return;
+    uxWired = true;
+    byId("btn-ux-new-dash")?.addEventListener("click", () => {
+      activeUxDash = {
+        name: `Мой UX-экран #${uxDashboards.length + 1}`,
+        widgets: [],
+      };
+      renderUxDashboardCanvas();
+    });
+    byId("btn-ux-add-widget")?.addEventListener("click", () => {
+      if (!activeUxDash)
+        activeUxDash = { name: "Новый UX-дашборд", widgets: [] };
+      const kind = byId("ux-widget-kind")?.value || "kpi_card";
+      const title =
+        byId("ux-widget-title")?.value.trim() ||
+        byId("ux-widget-kind")?.selectedOptions[0]?.textContent ||
+        "Виджет";
+      activeUxDash.widgets.push({
+        id: `w-${Date.now()}`,
+        kind,
+        title,
+      });
+      if (byId("ux-widget-title")) byId("ux-widget-title").value = "";
+      renderUxDashboardCanvas();
+    });
+    byId("btn-ux-save-dash")?.addEventListener("click", async () => {
+      if (!activeUxDash) return;
+      activeUxDash.name =
+        byId("ux-dash-name")?.value.trim() || activeUxDash.name;
+      try {
+        const saved = await apiFetch("/api/ux/dashboards", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(activeUxDash),
+        });
+        activeUxDash = saved;
+        await loadUxBuilder();
+        toast(`UX-дашборд «${saved.name}» сохранён`);
+      } catch (err) {
+        toast(err.message, "err");
+      }
+    });
+
+    byId("btn-ux-add-step")?.addEventListener("click", () => {
+      if (!activeUxProc) return;
+      const st = byId("ux-step-type")?.value || "run_dq_audit";
+      const lbl = byId("ux-step-type")?.selectedOptions[0]?.textContent || st;
+      activeUxProc.steps.push({ step_type: st, label: lbl });
+      renderUxProcessSteps();
+    });
+    byId("btn-ux-save-proc")?.addEventListener("click", async () => {
+      if (!activeUxProc) return;
+      activeUxProc.name =
+        byId("ux-proc-name")?.value.trim() || activeUxProc.name;
+      try {
+        const saved = await apiFetch("/api/ux/processes", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(activeUxProc),
+        });
+        activeUxProc = saved;
+        await loadUxBuilder();
+        toast(`Процесс «${saved.name}» сохранён`);
+      } catch (err) {
+        toast(err.message, "err");
+      }
+    });
+    byId("btn-ux-run-proc")?.addEventListener("click", async () => {
+      if (!activeUxProc?.id) {
+        return toast("Сначала сохраните цепочку шагов процесса", "err");
+      }
+      const box = byId("ux-proc-report");
+      try {
+        const rep = await apiFetch(
+          `/api/ux/processes/${encodeURIComponent(activeUxProc.id)}/run`,
+          { method: "POST" },
+        );
+        if (box) {
+          box.classList.remove("hidden");
+          box.innerHTML =
+            `<strong>Процесс «${esc(rep.process_name)}»: ${esc(rep.status)} (${rep.total_runtime_sec}с)</strong>` +
+            rep.steps
+              .map(
+                (s) =>
+                  `<div class="mono" style="font-size:11.5px;">[${esc(s.status)}] ${esc(s.label)} — ${esc(s.summary)} (${s.duration_sec}с)</div>`,
+              )
+              .join("");
+        }
+        await loadAuditTrail();
+        toast(`Процесс завершён: ${rep.status}`);
+      } catch (err) {
+        toast(err.message, "err");
+      }
+    });
   }
 
   document.addEventListener("DOMContentLoaded", wireExtensions);
