@@ -120,7 +120,7 @@ def test_real_browser_e2e_cockpit_universal_bom_blackouts_gantt(tmp_path: Path) 
             page.select_option("#univ-wf-select", "IN_REVIEW")
             page.click("#btn-univ-wf-set")
             page.wait_for_function(
-                "document.getElementById('univ-wf-badge')?.textContent?.includes('IN_REVIEW')",
+                "document.getElementById('univ-wf-badge')?.textContent?.includes('НА СОГЛАСОВАНИИ')",
                 timeout=8000,
             )
 
@@ -191,7 +191,7 @@ def test_real_browser_e2e_cockpit_universal_bom_blackouts_gantt(tmp_path: Path) 
 
             page.click("#btn-hc-save")
             page.wait_for_selector("#hc-results-box:not(.hidden)", timeout=8000)
-            assert "OPTIMAL" in page.inner_text("#hc-res-status")
+            assert "ОПТИМАЛЬНО" in page.inner_text("#hc-res-status")
             assert page.locator("#hc-time-rollup-tbody tr").count() >= 3
             assert page.locator("#hc-rollup-tbody tr").count() >= 3
             assert page.locator("#hc-hierarchy-tbody tr").count() >= 4
@@ -233,14 +233,14 @@ def test_real_browser_e2e_cockpit_universal_bom_blackouts_gantt(tmp_path: Path) 
             page.wait_for_selector("#saas-modal:not(.hidden)", timeout=5000)
             saas_txt = page.inner_text("#saas-arch-info")
             assert "CREATE TABLE IF NOT EXISTS hypercubes" in saas_txt
-            assert "HiGHS LP benchmark:" in saas_txt
+            assert "HiGHS LP тест:" in saas_txt
             page.click("#btn-close-saas")
 
             # 3e) Data Quality Firewall modal, Live WebSocket badge & Command Palette
-            assert "Live" in page.inner_text("#ws-live-badge")
+            assert "Онлайн" in page.inner_text("#ws-live-badge")
             page.click("#btn-dq-audit")
             page.wait_for_selector("#dq-modal:not(.hidden)", timeout=5000)
-            assert "Score" in page.inner_text("#dq-score-badge")
+            assert "Качество" in page.inner_text("#dq-score-badge")
             page.click("#btn-close-dq")
 
             page.click("#btn-cmd-palette")
@@ -261,7 +261,7 @@ def test_real_browser_e2e_cockpit_universal_bom_blackouts_gantt(tmp_path: Path) 
             page.click("#btn-ux-save-dash")
             page.click("#btn-ux-run-proc")
             page.wait_for_selector("#ux-proc-report:not(.hidden)", timeout=10000)
-            assert "[OK]" in page.inner_text("#ux-proc-report")
+            assert "[ОК]" in page.inner_text("#ux-proc-report")
 
             # 4) Verify D01.01 audit logs populated & responsive layout has zero desktop/mobile overflow
             page.click('.wb-tab[data-sheet="d01"]')

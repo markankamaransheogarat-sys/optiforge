@@ -2,6 +2,41 @@
 
 (function initOptiForgeCockpitExt() {
   const byId = (id) => document.getElementById(id);
+  const RU_STATUS = {
+    OPTIMAL: "ОПТИМАЛЬНО",
+    FEASIBLE: "ДОПУСТИМО",
+    INFEASIBLE: "НЕСОВМЕСТИМО",
+    OK: "ОК",
+    ERROR: "ОШИБКА",
+    IDLE: "ОЖИДАНИЕ",
+    PASS: "ПРОЙДЕНО",
+    WARN: "ВНИМАНИЕ",
+    FAIL: "ОШИБКА",
+    COMPLETED: "ЗАВЕРШЕНО",
+    FAILED: "ОШИБКА",
+  };
+  const ROLE_RU = {
+    director: "Директор",
+    analyst: "Аналитик",
+    viewer: "Наблюдатель",
+  };
+  const LEVEL_RU = {
+    Year: "Год",
+    Quarter: "Квартал",
+  };
+  const SEVERITY_RU = {
+    critical: "КРИТИЧНО",
+    warning: "ВНИМАНИЕ",
+    info: "ИНФО",
+  };
+  const STEP_TYPE_RU = {
+    run_dq_audit: "Аудит качества данных",
+    run_ibp_cascade: "IBP-каскад холдинга",
+    solve_active_hypercube: "Расчёт гиперкуба HiGHS",
+    run_erp_pipeline: "Синхронизация и возврат в ERP",
+    sync_aps_to_fpa: "Передача экономики цеха (APS) → FP&A",
+  };
+  const ruStatus = (s) => RU_STATUS[s] || s || "—";
   const DOMAINS = [
     ["sales_sop", "Продажи S&OP"],
     ["rail_fleet", "Вагоны ЖД"],
@@ -213,7 +248,7 @@
       const pill = byId("auth-role-badge");
       if (!pill) return;
       if (me.authenticated) {
-        pill.textContent = `${me.username} (${me.role})`;
+        pill.textContent = `${me.username} (${ROLE_RU[me.role] || me.role})`;
       } else {
         pill.textContent = me.auth_required
           ? "Требуется вход"
@@ -285,7 +320,7 @@
               const st = byDomain(sc, dom);
               if (!st) return "<td>—</td>";
               const cls = st.status === "OPTIMAL" ? "tag-ok" : "tag-warn";
-              return `<td class="mono"><span class="tag ${cls}">${esc(st.status)}</span> <strong>${fmtCost(st.objective_value)}</strong></td>`;
+              return `<td class="mono"><span class="tag ${cls}">${esc(ruStatus(st.status))}</span> <strong>${fmtCost(st.objective_value)}</strong></td>`;
             })
             .join("");
           return `<tr><td><strong>${esc(title)}</strong></td>${cells}</tr>`;
@@ -524,14 +559,30 @@
           '<tr><td colspan="5" class="muted">Журнал изменений пока пуст</td></tr>';
         return;
       }
+      const ACTION_RU = {
+        CREATE_MODEL: "Создание модели",
+        UPDATE_MODEL: "Обновление модели",
+        CREATE_CUBE: "Создание куба",
+        UPDATE_CUBE: "Обновление куба",
+        WORKFLOW_STATUS: "Смена статуса",
+        RESTORE_SNAPSHOT: "Откат снимка",
+        COMMENT: "Комментарий",
+        ISSUE_API_KEY: "Выпуск API-ключа",
+        REVOKE_API_KEY: "Отзыв API-ключа",
+      };
+      const ENTITY_RU = {
+        universal_model: "Бизнес-модель",
+        hypercube: "Гиперкуб",
+        api_key: "API-ключ",
+      };
       tbody.innerHTML = rows
         .map(
           (r) => `
           <tr>
             <td class="mono muted">${esc((r.created_at || "").replace("T", " ").slice(0, 19))}</td>
             <td><strong>${esc(r.actor)}</strong></td>
-            <td><span class="tag">${esc(r.action)}</span></td>
-            <td class="mono">${esc(r.entity_type)}:${esc(r.entity_id)} (${esc(r.field)})</td>
+            <td><span class="tag">${esc(ACTION_RU[r.action] || r.action)}</span></td>
+            <td>${esc(ENTITY_RU[r.entity_type] || r.entity_type)} <span class="mono muted">(${esc(r.field || r.entity_id)})</span></td>
             <td class="mono">${esc(r.old_value)} → <strong>${esc(r.new_value)}</strong></td>
           </tr>
         `,
@@ -853,14 +904,14 @@
         const pre = byId("saas-arch-info");
         if (pre) {
           pre.textContent =
-            `Health Status:    ${diag.status} (HiGHS LP benchmark: ${diag.highs_lp_benchmark_ms} ms)\n` +
-            `Runtime Stack:    Python ${diag.python_version} • SciPy ${diag.scipy_version}\n` +
-            `Storage Active:   ${info.storage_active} (SQLite DB: ${diag.sqlite_db_kb} KB | Disk free: ${diag.disk_free_gb} GB)\n` +
-            `Postgres DSN:     ${info.database_url_configured ? "CONFIGURED" : "Not configured (using SQLite WAL)"}\n` +
-            `SSO Header Hook:  ${info.sso_enabled ? info.sso_header : "Disabled (Bearer / Session RBAC)"}\n` +
-            `Workspaces Count: ${info.workspaces_count} • WS Live Peers: ${diag.ws_workspace_peers}\n` +
-            `Worker Pool Max:  ${info.max_workers} threads/processes • Active APS Jobs: ${diag.active_aps_jobs}\n\n` +
-            `--- PostgreSQL SaaS Migration DDL ---\n${info.postgres_ddl}`;
+            `Статус системы:   ${diag.status === "healthy" ? "Исправно" : diag.status} (HiGHS LP тест: ${diag.highs_lp_benchmark_ms} мс)\n` +
+            `Стек среды:       Python ${diag.python_version} • SciPy ${diag.scipy_version}\n` +
+            `Хранилище БД:     ${info.storage_active} (SQLite БД: ${diag.sqlite_db_kb} КБ | Свободно на диске: ${diag.disk_free_gb} ГБ)\n` +
+            `PostgreSQL DSN:   ${info.database_url_configured ? "НАСТРОЕНО" : "Не задано (используется SQLite WAL)"}\n` +
+            `SSO-авторизация:  ${info.sso_enabled ? info.sso_header : "Выкл. (Bearer / Сессии RBAC)"}\n` +
+            `Контуры (Tenants): ${info.workspaces_count} • Активных WS-подключений: ${diag.ws_workspace_peers}\n` +
+            `Пул воркеров:     макс. ${info.max_workers} потоков/процессов • Активных задач APS: ${diag.active_aps_jobs}\n\n` +
+            `--- PostgreSQL SaaS DDL миграций ---\n${info.postgres_ddl}`;
         }
         byId("saas-modal")?.classList.remove("hidden");
       } catch (err) {
@@ -1442,10 +1493,10 @@
               <td><input class="cell-edit" data-hm-i="${idx}" data-hm-f="name" value="${esc(m.name)}" /></td>
               <td>
                 <select class="cell-edit" data-hm-i="${idx}" data-hm-f="kind">
-                  <option value="decision" ${m.kind === "decision" ? "selected" : ""}>decision</option>
-                  <option value="rolling_stock" ${m.kind === "rolling_stock" ? "selected" : ""}>rolling_stock</option>
-                  <option value="parameter" ${m.kind === "parameter" ? "selected" : ""}>parameter</option>
-                  <option value="formula" ${m.kind === "formula" ? "selected" : ""}>formula (AST)</option>
+                  <option value="decision" ${m.kind === "decision" ? "selected" : ""}>Решение (перем.)</option>
+                  <option value="rolling_stock" ${m.kind === "rolling_stock" ? "selected" : ""}>Остаток (баланс)</option>
+                  <option value="parameter" ${m.kind === "parameter" ? "selected" : ""}>Параметр</option>
+                  <option value="formula" ${m.kind === "formula" ? "selected" : ""}>Формула</option>
                 </select>
               </td>
               <td style="display:flex;gap:3px;">
@@ -1454,12 +1505,12 @@
               </td>
               <td><input type="number" step="0.1" class="cell-edit mono" data-hm-i="${idx}" data-hm-f="${m.kind === "parameter" ? "default_value" : "obj_coeff"}" value="${m.kind === "parameter" ? m.default_value : m.obj_coeff}" /></td>
               <td>
-                <select class="cell-edit mono" data-hm-i="${idx}" data-hm-f="summary_method" title="Blueprint метод сворачивания по иерархии/времени">
-                  <option value="sum" ${(m.summary_method || "sum") === "sum" ? "selected" : ""}>SUM</option>
-                  <option value="average" ${m.summary_method === "average" ? "selected" : ""}>AVG</option>
-                  <option value="min" ${m.summary_method === "min" ? "selected" : ""}>MIN</option>
-                  <option value="max" ${m.summary_method === "max" ? "selected" : ""}>MAX</option>
-                  <option value="none" ${m.summary_method === "none" ? "selected" : ""}>NONE</option>
+                <select class="cell-edit" data-hm-i="${idx}" data-hm-f="summary_method" title="Метод сворачивания по иерархии/времени">
+                  <option value="sum" ${(m.summary_method || "sum") === "sum" ? "selected" : ""}>Сумма</option>
+                  <option value="average" ${m.summary_method === "average" ? "selected" : ""}>Среднее</option>
+                  <option value="min" ${m.summary_method === "min" ? "selected" : ""}>Минимум</option>
+                  <option value="max" ${m.summary_method === "max" ? "selected" : ""}>Максимум</option>
+                  <option value="none" ${m.summary_method === "none" ? "selected" : ""}>Нет</option>
                 </select>
               </td>
               <td><input class="cell-edit mono" style="max-width:95px" data-hm-i="${idx}" data-hm-f="read_only_periods" value="${esc((m.read_only_periods || []).join(","))}" placeholder="напр. M1" title="Закрытые периоды (DCA Read-Only через запятую)" /></td>
@@ -1561,11 +1612,11 @@
               <input class="cell-edit mono" style="max-width:70px" data-hl-i="${idx}" data-hl-f="target_measure_id" value="${esc(lk.target_measure_id)}" />
             </td>
             <td style="display:flex;gap:3px;">
-              <select class="cell-edit" style="min-width:52px" data-hl-i="${idx}" data-hl-f="target_prefix">
-                <option value="VAL" ${lk.target_prefix === "VAL" ? "selected" : ""}>VAL</option>
-                <option value="UB" ${lk.target_prefix === "UB" ? "selected" : ""}>UB</option>
-                <option value="LB" ${lk.target_prefix === "LB" ? "selected" : ""}>LB</option>
-                <option value="OBJ" ${lk.target_prefix === "OBJ" ? "selected" : ""}>OBJ</option>
+              <select class="cell-edit" style="min-width:64px" data-hl-i="${idx}" data-hl-f="target_prefix">
+                <option value="VAL" ${lk.target_prefix === "VAL" ? "selected" : ""}>Знач.</option>
+                <option value="UB" ${lk.target_prefix === "UB" ? "selected" : ""}>Лимит ≤</option>
+                <option value="LB" ${lk.target_prefix === "LB" ? "selected" : ""}>Мин ≥</option>
+                <option value="OBJ" ${lk.target_prefix === "OBJ" ? "selected" : ""}>Цель</option>
               </select>
               <select class="cell-edit" data-hl-i="${idx}" data-hl-f="aggregation">
                 <option value="sum_per_period" ${lk.aggregation === "sum_per_period" ? "selected" : ""}>Σ период</option>
@@ -1761,7 +1812,7 @@
     box.classList.remove("hidden");
     const st = byId("hc-res-status");
     if (st) {
-      st.textContent = res.status;
+      st.textContent = ruStatus(res.status);
       st.className = `tag ${res.status === "OPTIMAL" ? "tag-ok" : "tag-err"} mono`;
     }
     const infBox = byId("hc-infeasible-box");
@@ -1794,11 +1845,14 @@
       `${res.solver_engine} • ${res.total_variables} перем. × ${res.total_constraints} огранич. • ${Math.round((res.runtime_sec || 0) * 1000)} мс${linkInfo}`;
 
     const measures = activeCube?.measures || [];
+    const mHdrHtml = measures
+      .map((m) => `<th title="${esc(m.id)}">${esc(m.name || m.id)}</th>`)
+      .join("");
     const hh = byId("hc-hierarchy-head");
     const hb = byId("hc-hierarchy-tbody");
     if (hh && hb) {
       const mIds = measures.map((m) => m.id);
-      hh.innerHTML = `<tr><th>Измерение</th><th>Родительская группа</th>${mIds.map((id) => `<th class="mono">${esc(id)}</th>`).join("")}</tr>`;
+      hh.innerHTML = `<tr><th>Измерение</th><th>Родительская группа</th>${mHdrHtml}</tr>`;
       hb.innerHTML =
         res.hierarchy_rollups && res.hierarchy_rollups.length
           ? res.hierarchy_rollups
@@ -1812,7 +1866,7 @@
               `,
               )
               .join("")
-          : '<tr><td colspan="6" class="muted">Добавьте parent_map (JSON) в Измерения для сворачивания групп</td></tr>';
+          : '<tr><td colspan="6" class="muted">Добавьте группы (JSON) в Измерения для сворачивания</td></tr>';
     }
     const rh = byId("hc-rollup-head");
     const rb = byId("hc-rollup-tbody");
@@ -1834,12 +1888,12 @@
     const tb = byId("hc-time-rollup-tbody");
     if (th && tb) {
       const mIds = measures.map((m) => m.id);
-      th.innerHTML = `<tr><th>Уровень</th><th>Горизонт / Итог</th>${mIds.map((id) => `<th class="mono">${esc(id)}</th>`).join("")}</tr>`;
+      th.innerHTML = `<tr><th>Уровень</th><th>Горизонт / Итог</th>${mHdrHtml}</tr>`;
       tb.innerHTML = (res.time_rollups || [])
         .map(
           (trItem) => `
           <tr>
-            <td><span class="tag ${trItem.level === "Year" ? "tag-ok" : "tag-neutral"} mono">${esc(trItem.level)}</span></td>
+            <td><span class="tag ${trItem.level === "Year" ? "tag-ok" : "tag-neutral"}">${esc(LEVEL_RU[trItem.level] || trItem.level)}</span></td>
             <td><strong>${esc(trItem.label)}</strong></td>
             ${mIds.map((id) => `<td class="mono">${fmtCost(trItem[id])}</td>`).join("")}
           </tr>
@@ -1879,7 +1933,7 @@
       const filteredCells = (res.cells || []).filter(
         (c) => activeFilter === "ALL" || c.slice_key === activeFilter,
       );
-      ch.innerHTML = `<tr><th>Срез (Dimension)</th><th>Период</th>${mIds.map((id) => `<th class="mono">${esc(id)}</th>`).join("")}</tr>`;
+      ch.innerHTML = `<tr><th>Срез (измерение)</th><th>Период</th>${mHdrHtml}</tr>`;
       cb.innerHTML = filteredCells
         .map(
           (cell, rIdx) => `
@@ -2252,8 +2306,8 @@
           <tr>
             <td><strong>${esc(p.name)}</strong></td>
             <td class="mono">${esc(p.source_type)} / ${p.interval_min || 0}м</td>
-            <td class="mono"><span class="tag ${p.last_status === "OK" ? "tag-ok" : "tag-neutral"}">${esc(p.last_status || "IDLE")}</span> ${esc((p.last_summary || "").slice(0, 48))}</td>
-            <td><button class="btn btn-primary small" data-run-pipe="${esc(p.id)}">▶ Sync + Write-Back</button></td>
+            <td class="mono"><span class="tag ${p.last_status === "OK" ? "tag-ok" : "tag-neutral"}">${esc(ruStatus(p.last_status || "IDLE"))}</span> ${esc((p.last_summary || "").slice(0, 48))}</td>
+            <td><button class="btn btn-primary small" data-run-pipe="${esc(p.id)}">▶ Синхронизация + Возврат</button></td>
           </tr>
         `,
         )
@@ -2416,7 +2470,7 @@
     const tbody = byId("dq-issues-tbody");
     const fixBtn = byId("btn-dq-autofix");
     if (badge) {
-      badge.textContent = `${rep.status} • Score ${rep.score_pct}%`;
+      badge.textContent = `${ruStatus(rep.status)} • Качество ${rep.score_pct}%`;
       badge.className = `tag mono ${rep.status === "PASS" ? "tag-ok" : rep.status === "WARN" ? "tag-warn" : "tag-err"}`;
     }
     if (box) {
@@ -2433,7 +2487,7 @@
       .map(
         (i) => `
         <tr>
-          <td><span class="tag ${i.severity === "critical" ? "tag-err" : i.severity === "warning" ? "tag-warn" : "tag-neutral"}">${esc(i.severity.toUpperCase())}</span></td>
+          <td><span class="tag ${i.severity === "critical" ? "tag-err" : i.severity === "warning" ? "tag-warn" : "tag-neutral"}">${esc(SEVERITY_RU[i.severity] || i.severity.toUpperCase())}</span></td>
           <td class="mono">${esc(i.code)}</td>
           <td class="mono">${esc(i.entity_type)}:${esc(i.entity_id)}</td>
           <td>${esc(i.message)}</td>
@@ -2474,7 +2528,7 @@
       renderDqReport(out.report);
       if (typeof loadDatasets === "function") await loadDatasets(dsId);
       toast(
-        `Исправлено: ${out.fixes_applied.length} • Новый DQ Score: ${out.report.score_pct}%`,
+        `Исправлено: ${out.fixes_applied.length} • Новое качество: ${out.report.score_pct}%`,
       );
     } catch (err) {
       toast(err.message, "err");
@@ -2505,37 +2559,37 @@
     try {
       liveWs = new WebSocket(url);
       liveWs.onopen = () => {
-        if (badge) badge.textContent = "● Live (1)";
+        if (badge) badge.textContent = "● Онлайн (1)";
       };
       liveWs.onmessage = (ev) => {
         try {
           const msg = JSON.parse(ev.data);
           if (badge && typeof msg.presence_count === "number") {
-            badge.textContent = `● Live (${msg.presence_count})`;
+            badge.textContent = `● Онлайн (${msg.presence_count})`;
           }
           if (msg.type === "model_saved") {
             toast(
-              `Live: модель «${msg.name}» обновлена до v${msg.version_num}`,
+              `Онлайн: модель «${msg.name}» обновлена до v${msg.version_num}`,
             );
           } else if (msg.type === "hypercube_saved") {
             toast(
-              `Live: гиперкуб «${msg.name}» сохранён (v${msg.version_num})`,
+              `Онлайн: гиперкуб «${msg.name}» сохранён (v${msg.version_num})`,
             );
           } else if (msg.type === "comment_added") {
-            toast(`Live: ${msg.author} — ${msg.body}`);
+            toast(`Онлайн: ${msg.author} — ${msg.body}`);
           } else if (msg.type === "erp_pipeline_run") {
-            toast(`Live: ERP-пайплайн «${msg.pipeline_name}» завершён`);
+            toast(`Онлайн: ERP-пайплайн «${msg.pipeline_name}» завершён`);
           }
         } catch {
           /* ignore */
         }
       };
       liveWs.onclose = () => {
-        if (badge) badge.textContent = "○ Offline";
+        if (badge) badge.textContent = "○ Офлайн";
         liveWsTimer = setTimeout(connectWorkspaceRealtimeWs, 8000);
       };
     } catch {
-      if (badge) badge.textContent = "○ Offline";
+      if (badge) badge.textContent = "○ Офлайн";
     }
   }
 
@@ -2585,9 +2639,9 @@
         <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:6px;">
           <strong style="font-size:12.5px;">🎲 Стохастический Монте-Карло (${res.simulations} прогонов)</strong>
           <div style="display:flex;gap:6px;flex-wrap:wrap;">
-            <span class="tag tag-err mono">P5 (VaR 95%): ${fmtCost(res.p5_objective)}</span>
+            <span class="tag tag-err mono">Пессим. P5 (VaR 95%): ${fmtCost(res.p5_objective)}</span>
             <span class="tag tag-neutral mono">Медиана P50: ${fmtCost(res.p50_median)}</span>
-            <span class="tag tag-ok mono">P95 Upside: ${fmtCost(res.p95_objective)}</span>
+            <span class="tag tag-ok mono">Оптимист. P95: ${fmtCost(res.p95_objective)}</span>
             <span class="tag tag-warn mono">Срыв: ${res.infeasible_pct}%</span>
           </div>
         </div>
@@ -2652,7 +2706,7 @@
 
       wrap.innerHTML = `
         <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:6px;">
-          <strong style="font-size:12.5px;">📊 План-Факт Факторный Мост (Volume / Rate / Mix)</strong>
+          <strong style="font-size:12.5px;">📊 План-Факт Факторный Мост (Объём / Ставка / Микс)</strong>
           <div style="display:flex;gap:6px;">
             <span class="tag tag-neutral mono">Δ Объём: ${res.volume_effect_sum >= 0 ? "+" : ""}${fmtCost(res.volume_effect_sum)}</span>
             <span class="tag tag-neutral mono">Δ Ставка/Маржа: ${res.rate_effect_sum >= 0 ? "+" : ""}${fmtCost(res.rate_effect_sum)}</span>
@@ -2802,7 +2856,7 @@
                 (a) => `
                 <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;background:#ffffff;border:1px solid #fee2e2;border-radius:4px;padding:6px 8px;font-size:12px;">
                   <div>
-                    <span class="tag ${a.severity === "critical" ? "tag-err" : "tag-warn"}">${esc(a.severity.toUpperCase())}</span>
+                    <span class="tag ${a.severity === "critical" ? "tag-err" : "tag-warn"}">${esc(SEVERITY_RU[a.severity] || a.severity.toUpperCase())}</span>
                     <strong>${esc(a.title)}</strong>
                     <span class="muted">— ${esc(a.detail)}</span>
                   </div>
@@ -2854,7 +2908,7 @@
           ? fmtCost(lastHypercubeResult.objective_value)
           : "Нет расчёта куба";
         const sub = lastHypercubeResult
-          ? `${lastHypercubeResult.cube_name} • ${lastHypercubeResult.status}`
+          ? `${lastHypercubeResult.cube_name} • ${ruStatus(lastHypercubeResult.status)}`
           : "Откройте «Кубы N-D» для расчёта";
         bodyHtml = `<div style="font-size:18px;font-weight:700;" class="mono">${esc(obj)}</div><div class="muted">${esc(sub)}</div>`;
       } else if (w.kind === "hypercube_table") {
@@ -2926,7 +2980,7 @@
         (s, idx) => `
         <tr>
           <td class="mono">${idx + 1}</td>
-          <td class="mono">${esc(s.step_type)}</td>
+          <td>${esc(STEP_TYPE_RU[s.step_type] || s.step_type)}</td>
           <td>${esc(s.label || s.step_type)}</td>
           <td><button class="btn btn-outline small" data-ux-del-step="${idx}">✕</button></td>
         </tr>
@@ -3058,16 +3112,16 @@
         if (box) {
           box.classList.remove("hidden");
           box.innerHTML =
-            `<strong>Процесс «${esc(rep.process_name)}»: ${esc(rep.status)} (${rep.total_runtime_sec}с)</strong>` +
+            `<strong>Процесс «${esc(rep.process_name)}»: ${esc(ruStatus(rep.status))} (${rep.total_runtime_sec}с)</strong>` +
             rep.steps
               .map(
                 (s) =>
-                  `<div class="mono" style="font-size:11.5px;">[${esc(s.status)}] ${esc(s.label)} — ${esc(s.summary)} (${s.duration_sec}с)</div>`,
+                  `<div class="mono" style="font-size:11.5px;">[${esc(ruStatus(s.status))}] ${esc(s.label)} — ${esc(s.summary)} (${s.duration_sec}с)</div>`,
               )
               .join("");
         }
         await loadAuditTrail();
-        toast(`Процесс завершён: ${rep.status}`);
+        toast(`Процесс завершён: ${ruStatus(rep.status)}`);
       } catch (err) {
         toast(err.message, "err");
       }
@@ -3118,7 +3172,7 @@
         .map(
           (k) => `
           <div style="display:flex;justify-content:space-between;align-items:center;border:1px solid #e2e8f0;border-radius:4px;padding:4px 7px;font-size:11px;">
-            <span class="mono"><strong>${esc(k.name)}</strong> (${esc(k.key_prefix)}... • ${esc(k.role)}) ${k.revoked ? '<span class="tag tag-err">ОТОЗВАН</span>' : '<span class="tag tag-ok">АКТИВЕН</span>'}</span>
+            <span class="mono"><strong>${esc(k.name)}</strong> (${esc(k.key_prefix)}... • ${esc(ROLE_RU[k.role] || k.role)}) ${k.revoked ? '<span class="tag tag-err">ОТОЗВАН</span>' : '<span class="tag tag-ok">АКТИВЕН</span>'}</span>
             ${k.revoked ? "" : `<button class="btn btn-outline small" data-revoke-key="${esc(k.key_id)}">Отозвать</button>`}
           </div>
         `,

@@ -39,6 +39,67 @@ const OPERATOR_RU = {
   neural_guided: "Нейро-направленная вставка",
 };
 
+const STATUS_RU = {
+  OPTIMAL: "ОПТИМАЛЬНО",
+  FEASIBLE: "ДОПУСТИМО",
+  INFEASIBLE: "НЕСОВМЕСТИМО",
+  OK: "ОК",
+  ERROR: "ОШИБКА",
+  WARN: "ВНИМАНИЕ",
+  CRITICAL: "КРИТИЧНО",
+  PASS: "ПРОЙДЕНО",
+  FAIL: "ОШИБКА",
+  IDLE: "ОЖИДАНИЕ",
+  COMPLETED: "ЗАВЕРШЕНО",
+  FAILED: "ОШИБКА",
+  QUEUED: "В ОЧЕРЕДИ",
+  RUNNING: "ВЫПОЛНЯЕТСЯ",
+};
+
+const VAR_TYPE_RU = {
+  continuous: "Дробн.",
+  integer: "Целое",
+  binary: "Да/Нет (0/1)",
+};
+
+const BOUND_STATUS_RU = {
+  INTERIOR: "Внутри диап.",
+  AT_LOWER: "На минимуме",
+  AT_UPPER: "На максимуме",
+  FIXED: "Зафиксировано",
+};
+
+const WORKFLOW_RU = {
+  DRAFT: "ЧЕРНОВИК",
+  IN_REVIEW: "НА СОГЛАСОВАНИИ",
+  APPROVED: "УТВЕРЖДЕНО",
+  LOCKED: "ЗАБЛОКИРОВАНО 🔒",
+};
+
+const DOMAIN_RU = {
+  fpa: "FP&A / Кэш",
+  rail_fleet: "ЖД и Логистика",
+  hr_wfm: "Персонал (HR)",
+  sales_sop: "Продажи / S&OP",
+  banking: "Казначейство / Банк",
+  logistics: "Агрологистика",
+  general: "Универсальная",
+};
+
+const METHOD_RU = {
+  neuro_alns: "Нейро-ALNS",
+  alns: "ALNS + Отжиг",
+  atcs: "ATCS (приоритет)",
+  min_setup: "Мин. переналадки",
+  wspt: "WSPT (вес/время)",
+  edd: "EDD (по сроку)",
+  spt: "SPT (короткие)",
+};
+
+function ruMap(dict, key) {
+  return dict[key] || dict[String(key || "").toUpperCase()] || key || "—";
+}
+
 const JOB_TARGET_FIELDS = [
   ["__ignore__", "— пропустить колонку —"],
   ["id", "Код заказа (id)"],
@@ -222,8 +283,8 @@ async function loadScriptLogs() {
     const dtStr = new Date(log.created_at).toLocaleString("ru-RU");
     const statusBadge =
       log.status === "OK"
-        ? `<span class="tag tag-ok">OK</span>`
-        : `<span class="tag tag-err">ERROR</span>`;
+        ? `<span class="tag tag-ok">ОК</span>`
+        : `<span class="tag tag-err">ОШИБКА</span>`;
     const errCell =
       log.error_count > 0
         ? `<span class="tag tag-err">${log.error_count}</span>`
@@ -1082,8 +1143,10 @@ function renderBenchmarkRows(rows) {
     const isWinner = Math.abs(r.total_cost - minCost) < 1e-3;
     const tr = document.createElement("tr");
     if (isWinner) tr.className = "winner";
+    const mKey = String(r.method).toLowerCase();
+    const mName = METHOD_RU[mKey] || String(r.method).toUpperCase();
     tr.innerHTML = `
-      <td class="mono"><strong>${String(r.method).toUpperCase()}</strong> ${isWinner ? '<span class="tag tag-ok">ЛУЧШИЙ</span>' : ""}</td>
+      <td><strong>${esc(mName)}</strong> ${isWinner ? '<span class="tag tag-ok">ЛУЧШИЙ</span>' : ""}</td>
       <td class="mono"><strong>${fmtCost(r.total_cost)}</strong></td>
       <td class="mono">${fmtCost(r.tardiness_cost)}</td>
       <td class="mono">${fmtCost(r.setup_cost)}</td>
@@ -2263,7 +2326,7 @@ function renderUniversalEditor() {
   $("univ-sense").value = m.sense;
   const wf = m.workflow_status || "DRAFT";
   if ($("univ-wf-badge")) {
-    $("univ-wf-badge").textContent = wf === "LOCKED" ? "LOCKED 🔒" : wf;
+    $("univ-wf-badge").textContent = ruMap(WORKFLOW_RU, wf);
     $("univ-wf-badge").className = `tag mono ${
       wf === "APPROVED"
         ? "tag-ok"
@@ -2280,7 +2343,7 @@ function renderUniversalEditor() {
   const vWrap = $("univ-vars-wrap");
   const vTbl = document.createElement("table");
   vTbl.className = "grid-table";
-  vTbl.innerHTML = `<thead><tr><th>ID</th><th>Название</th><th>Тип</th><th>Ед.</th><th>Min</th><th>Max</th><th>Цена/Доход</th><th>Квадр. риск</th><th></th></tr></thead>`;
+  vTbl.innerHTML = `<thead><tr><th>ID</th><th>Название</th><th>Тип</th><th>Ед.</th><th>Мин</th><th>Макс</th><th>Цена/Доход</th><th>Квадр. риск</th><th></th></tr></thead>`;
   const vTb = document.createElement("tbody");
   m.variables.forEach((v, idx) => {
     const tr = document.createElement("tr");
@@ -2336,7 +2399,7 @@ function renderUniversalEditor() {
   const cWrap = $("univ-cons-wrap");
   const cTbl = document.createElement("table");
   cTbl.className = "grid-table";
-  cTbl.innerHTML = `<thead><tr><th>ID</th><th>Правило / Ограничение</th><th>Знак</th><th>Лимит (RHS)</th><th>Коэффициенты (ID:вес)</th><th></th></tr></thead>`;
+  cTbl.innerHTML = `<thead><tr><th>ID</th><th>Правило / Ограничение</th><th>Знак</th><th>Лимит</th><th>Коэффициенты (ID:вес)</th><th></th></tr></thead>`;
   const cTb = document.createElement("tbody");
   m.constraints.forEach((c, idx) => {
     const tr = document.createElement("tr");
@@ -2394,14 +2457,15 @@ function syncUniversalModelFromInputs() {
 
 function renderUniversalResult(res) {
   state.universalLastResult = res;
+  const stRu = ruMap(STATUS_RU, res.status);
   $("univ-status-bar").textContent =
-    `${res.status} • ${res.solver_engine} • Цель=${fmtCost(res.objective_value)} (${res.runtime_sec}с)`;
+    `${stRu} • ${res.solver_engine} • Цель=${fmtCost(res.objective_value)} (${res.runtime_sec}с)`;
   $("univ-result-card").classList.remove("hidden");
   $("univ-tornado-wrap")?.classList.add("hidden");
   $("univ-mc-wrap")?.classList.add("hidden");
   $("univ-variance-wrap")?.classList.add("hidden");
   $("univ-res-sub").textContent =
-    `Решатель: ${res.solver_engine} • Статус: ${res.status} • Значение цели: ${fmtCost(res.objective_value)} • Время: ${res.runtime_sec}с`;
+    `Решатель: ${res.solver_engine} • Статус: ${stRu} • Значение цели: ${fmtCost(res.objective_value)} • Время: ${res.runtime_sec}с`;
   $("univ-insights").innerHTML = res.bottleneck_insights
     .map(
       (msg) =>
@@ -2415,11 +2479,11 @@ function renderUniversalResult(res) {
     const tr = document.createElement("tr");
     tr.innerHTML = `
       <td><strong>${esc(v.name)}</strong> <span class="muted mono">(${esc(v.id)})</span></td>
-      <td class="mono">${esc(v.var_type)}</td>
+      <td>${esc(VAR_TYPE_RU[v.var_type] || v.var_type)}</td>
       <td class="mono"><strong>${v.value}</strong> ${esc(v.unit || "")}</td>
       <td class="mono">[${v.lower_bound}; ${v.upper_bound}]</td>
       <td class="mono">${fmtCost(v.contribution)}</td>
-      <td><span class="tag ${v.bound_status === "INTERIOR" ? "tag-ok" : "tag-neutral"}">${esc(v.bound_status)}</span></td>
+      <td><span class="tag ${v.bound_status === "INTERIOR" ? "tag-ok" : "tag-neutral"}">${esc(ruMap(BOUND_STATUS_RU, v.bound_status))}</span></td>
     `;
     vTb.appendChild(tr);
   }
@@ -2510,7 +2574,7 @@ async function loadUniversalScenarios(modelId) {
     const tr = document.createElement("tr");
     tr.innerHTML = `
       <td><strong>${esc(s.version_tag)}</strong></td>
-      <td><span class="tag ${s.status === "OPTIMAL" ? "tag-ok" : "tag-warn"}">${esc(s.status)}</span></td>
+      <td><span class="tag ${s.status === "OPTIMAL" ? "tag-ok" : "tag-warn"}">${esc(ruMap(STATUS_RU, s.status))}</span></td>
       <td class="mono">${esc(s.solver_engine)}</td>
       <td class="mono"><strong>${fmtCost(s.objective_value)}</strong></td>
       <td class="mono">${s.runtime_sec}с</td>
@@ -2737,7 +2801,7 @@ async function loadCockpit() {
           ? "tag-warn"
           : "tag-err"
     }`;
-    hBadge.textContent = `Здоровье контура: ${data.overall_health}`;
+    hBadge.textContent = `Здоровье контура: ${ruMap(STATUS_RU, data.overall_health)}`;
     $("cockpit-gain-badge").textContent = data.total_estimated_gain_label;
 
     const sigWrap = $("cockpit-signals");
@@ -2808,7 +2872,7 @@ async function loadCockpit() {
         const tr = document.createElement("tr");
         tr.innerHTML = `
           <td><strong>${esc(m.name)}</strong></td>
-          <td class="mono">${esc(m.domain_category)}</td>
+          <td>${esc(DOMAIN_RU[m.domain_category] || m.domain_category)}</td>
           <td><span class="tag tag-neutral">${esc(m.version_tag)}</span></td>
           <td class="mono">${m.last_objective !== null ? fmtCost(m.last_objective) : "—"}</td>
           <td style="display:flex;gap:4px;">
@@ -2870,7 +2934,7 @@ async function runIBPCascade() {
         <td class="mono"><strong>${s.step_order}</strong></td>
         <td><strong>${esc(s.title)}</strong><div class="muted mono">${esc(s.solver_engine)}</div></td>
         <td><div class="muted" style="white-space:normal;">${s.applied_links.map(esc).join("<br/>")}</div></td>
-        <td><span class="tag ${cls}">${esc(s.status)}</span></td>
+        <td><span class="tag ${cls}">${esc(ruMap(STATUS_RU, s.status))}</span></td>
         <td class="mono"><strong>${fmtCost(s.objective_value)}</strong><div class="muted">${esc(s.key_driver_summary)}</div></td>
         <td class="muted" style="white-space:normal;">${esc(s.bottleneck_note)}</td>
       `;

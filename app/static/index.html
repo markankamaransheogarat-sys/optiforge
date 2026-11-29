@@ -168,8 +168,8 @@
         <span
           class="sys-badge mono"
           id="ws-live-badge"
-          title="Live WebSocket канал совместной работы"
-          >● Live</span
+          title="Онлайн WebSocket канал совместной работы"
+          >● Онлайн</span
         >
         <button
           id="btn-cmd-palette"
@@ -1123,7 +1123,7 @@
                     <th>Старт → Финиш</th>
                     <th>Срок</th>
                     <th>Опоздание</th>
-                    <th>Первопричина задержки (Root-Cause)</th>
+                    <th>Первопричина задержки</th>
                     <th>Риск ИИ</th>
                   </tr>
                 </thead>
@@ -1284,7 +1284,7 @@
                   <thead>
                     <tr>
                       <th>Метрика</th>
-                      <th>Формула (по полям KPIBreakdown)</th>
+                      <th>Формула (по полям KPI)</th>
                       <th>Версия А</th>
                       <th>Версия Б</th>
                       <th>Δ</th>
@@ -1446,7 +1446,7 @@
                   <th>Итого издержки</th>
                   <th>Опоздания</th>
                   <th>Переналадки</th>
-                  <th>Makespan</th>
+                  <th>Длит. цикла</th>
                   <th>Опоздавших</th>
                   <th>В срок %</th>
                   <th>Время</th>
@@ -1479,11 +1479,11 @@
                 ><strong id="nn-samples" class="mono">—</strong>
               </div>
               <div class="mini-kpi">
-                <span>Val Loss</span
+                <span>Ошибка валидации</span
                 ><strong id="nn-valloss" class="mono">—</strong>
               </div>
               <div class="mini-kpi">
-                <span>Прирост vs EDD</span
+                <span>Прирост к базовому</span
                 ><strong id="nn-uplift" class="mono text-ok">—</strong>
               </div>
             </div>
@@ -1614,16 +1614,18 @@
               <button id="btn-univ-solve" class="btn btn-primary">
                 Найти оптимум (HiGHS)
               </button>
-              <span id="univ-wf-badge" class="tag tag-neutral mono">DRAFT</span>
+              <span id="univ-wf-badge" class="tag tag-neutral mono"
+                >ЧЕРНОВИК</span
+              >
               <select
                 id="univ-wf-select"
                 class="ctrl-select small"
                 style="width: 130px"
               >
-                <option value="DRAFT">Черновик (DRAFT)</option>
+                <option value="DRAFT">Черновик</option>
                 <option value="IN_REVIEW">На согласовании</option>
                 <option value="APPROVED">Утверждено</option>
-                <option value="LOCKED">Заморожено 🔒</option>
+                <option value="LOCKED">Заблокировано 🔒</option>
               </select>
               <button id="btn-univ-wf-set" class="btn btn-outline small">
                 Статус
@@ -1673,9 +1675,9 @@
               <label for="univ-sense">Направление цели</label>
               <select id="univ-sense" class="ctrl-select small">
                 <option value="maximize" selected>
-                  MAXIMIZE (Прибыль / Выпуск)
+                  Максимизация (Прибыль / Выпуск)
                 </option>
-                <option value="minimize">MINIMIZE (Затраты / Риск)</option>
+                <option value="minimize">Минимизация (Затраты / Риск)</option>
               </select>
             </div>
             <div class="ctrl-grp">
@@ -1742,7 +1744,7 @@
         <div id="univ-result-card" class="card hidden">
           <div class="card-head">
             <div>
-              <h3>Оптимальное решение и анализ узких мест (Shadow Prices)</h3>
+              <h3>Оптимальное решение и анализ узких мест (теневые цены)</h3>
               <p class="card-sub" id="univ-res-sub">—</p>
             </div>
             <div style="display: flex; gap: 6px; flex-wrap: wrap">
@@ -1828,10 +1830,10 @@
                 <thead>
                   <tr>
                     <th>Ограничение</th>
-                    <th>Факт (LHS)</th>
-                    <th>Лимит (RHS)</th>
+                    <th>Факт</th>
+                    <th>Лимит</th>
                     <th>Загрузка %</th>
-                    <th>Shadow Price (+1 ед.)</th>
+                    <th>Теневая цена (+1 ед.)</th>
                   </tr>
                 </thead>
                 <tbody id="univ-res-cons-tbody"></tbody>
@@ -1967,9 +1969,9 @@
                   <tr>
                     <th>Переменная</th>
                     <th>Было</th>
-                    <th>Стало (Breakback)</th>
+                    <th>Стало (развертка)</th>
                     <th>Δ</th>
-                    <th>Ограничение [LB..UB]</th>
+                    <th>Границы [Мин..Макс]</th>
                   </tr>
                 </thead>
                 <tbody id="breakback-tbody"></tbody>
@@ -2210,9 +2212,7 @@
                   margin-bottom: 6px;
                 "
               >
-                <strong style="font-size: 12.5px"
-                  >Измерения куба (Dimensions)</strong
-                >
+                <strong style="font-size: 12.5px">Измерения куба</strong>
                 <button id="btn-hc-add-dim" class="btn btn-outline small">
                   + Измерение
                 </button>
@@ -2224,9 +2224,9 @@
                       <th>ID</th>
                       <th>Название</th>
                       <th>Элементы (через запятую)</th>
-                      <th>Иерархия групп (JSON)</th>
-                      <th>Свойства JSON</th>
-                      <th>Сабсеты JSON</th>
+                      <th>Группы (JSON)</th>
+                      <th>Свойства (JSON)</th>
+                      <th>Подмножества (JSON)</th>
                       <th></th>
                     </tr>
                   </thead>
@@ -2244,9 +2244,7 @@
                   margin-bottom: 6px;
                 "
               >
-                <strong style="font-size: 12.5px"
-                  >Правила и лимиты (Constraints)</strong
-                >
+                <strong style="font-size: 12.5px">Правила и лимиты</strong>
                 <button id="btn-hc-add-rule" class="btn btn-outline small">
                   + Правило
                 </button>
@@ -2257,8 +2255,8 @@
                     <tr>
                       <th>ID</th>
                       <th>Масштаб</th>
-                      <th>Оп. / RHS</th>
-                      <th>Коэфф. JSON</th>
+                      <th>Знак / Лимит</th>
+                      <th>Коэфф. (JSON)</th>
                       <th></th>
                     </tr>
                   </thead>
@@ -2278,8 +2276,7 @@
               "
             >
               <strong style="font-size: 12.5px"
-                >Показатели, Rolling Balances &amp; Формулы AST
-                (Measures)</strong
+                >Показатели, переходящие остатки и формулы</strong
               >
               <button id="btn-hc-add-measure" class="btn btn-outline small">
                 + Показатель
@@ -2292,11 +2289,11 @@
                     <th>ID</th>
                     <th>Название</th>
                     <th>Тип</th>
-                    <th>LB .. UB</th>
-                    <th>Obj / Default</th>
-                    <th>Summary</th>
-                    <th>RO Периоды (DCA)</th>
-                    <th>Rolling / Формула (AST + Время)</th>
+                    <th>Мин .. Макс</th>
+                    <th>Вес цели / База</th>
+                    <th>Свёртка</th>
+                    <th>Закрытые периоды</th>
+                    <th>Остатки / Формула (время)</th>
                     <th></th>
                   </tr>
                 </thead>
@@ -2316,7 +2313,7 @@
                 "
               >
                 <strong style="font-size: 12.5px"
-                  >Точечные исключения ячеек (Cell Overrides)</strong
+                  >Точечные исключения ячеек</strong
                 >
                 <button id="btn-hc-add-override" class="btn btn-outline small">
                   + Ячейка
@@ -2348,9 +2345,7 @@
                   margin-bottom: 6px;
                 "
               >
-                <strong style="font-size: 12.5px"
-                  >Межкубовые связи (Cube-to-Cube Links)</strong
-                >
+                <strong style="font-size: 12.5px">Межкубовые связи</strong>
                 <button id="btn-hc-add-link" class="btn btn-outline small">
                   + Связь из куба
                 </button>
@@ -2387,7 +2382,7 @@
                 margin-bottom: 10px;
               "
             >
-              <span id="hc-res-status" class="tag tag-ok mono">OPTIMAL</span>
+              <span id="hc-res-status" class="tag tag-ok mono">ОПТИМАЛЬНО</span>
               <span id="hc-version-badge" class="tag tag-neutral mono">v1</span>
               <strong id="hc-res-obj" class="mono"></strong>
               <span
@@ -2520,12 +2515,12 @@
                     </select>
                     <select
                       id="hc-edit-mode"
-                      class="ctrl-select small mono"
+                      class="ctrl-select small"
                       title="Режим фиксации при правке ячейки"
                     >
-                      <option value="VAL" selected>Фикс = (VAL)</option>
-                      <option value="UB">Лимит ≤ (UB)</option>
-                      <option value="LB">Минимум ≥ (LB)</option>
+                      <option value="VAL" selected>Фикс (=)</option>
+                      <option value="UB">Лимит (≤)</option>
+                      <option value="LB">Минимум (≥)</option>
                     </select>
                     <button
                       id="btn-hc-clear-overrides"
@@ -2685,10 +2680,12 @@
                 placeholder="Название процесса"
               />
               <select id="ux-step-type" class="ctrl-select small">
-                <option value="run_dq_audit">1. Data Quality Audit</option>
+                <option value="run_dq_audit">1. Аудит качества данных</option>
                 <option value="run_ibp_cascade">2. IBP-каскад холдинга</option>
                 <option value="solve_hypercube">3. Пересчёт гиперкуба</option>
-                <option value="run_erp_pipeline">4. ERP Sync Write-Back</option>
+                <option value="run_erp_pipeline">
+                  4. Синхронизация и возврат в ERP
+                </option>
                 <option value="sync_aps_to_fpa">
                   5. Передача Ганта Цеха в FP&amp;A куб
                 </option>
@@ -3039,11 +3036,11 @@ SELECT id, sku, family, base_duration_min, due_min, priority_weight, allowed_mac
           <div class="ctrl-grp">
             <label for="auth-role-select">Роль (для создания)</label>
             <select id="auth-role-select" class="ctrl-select small">
-              <option value="director">director (Полный доступ)</option>
+              <option value="director">Директор (Полный доступ)</option>
               <option value="analyst" selected>
-                analyst (Модели и расчёты)
+                Аналитик (Модели и расчёты)
               </option>
-              <option value="viewer">viewer (Только просмотр)</option>
+              <option value="viewer">Наблюдатель (Только просмотр)</option>
             </select>
           </div>
         </div>
