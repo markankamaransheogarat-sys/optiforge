@@ -148,26 +148,77 @@ def execute_optimization_sync(
 
 
 class OptimizationJobManager:
-    """Manages async optimization runs and SSE event streaming."""
+    """Manages async optimization runs, SSE event streaming & optional Redis shared state."""
 
-    def __init__(self, repo: OptiForgeRepository, policy: NeuroSchedulePolicy) -> None:
+    def __init__(
+        self,
+        repo: OptiForgeRepository,
+        policy: NeuroSchedulePolicy,
+        redis_url: str = "",
+    ) -> None:
         self.repo = repo
         self.policy = policy
         self.jobs: dict[str, ActiveJobState] = {}
         self.universal_jobs: dict[str, dict[str, Any]] = {}
+        self.redis_url = redis_url.strip()
+        self._redis: Any = None
+        self.redis_connected: bool = False
+
+    async def connect_redis(self, redis_url: str | None = None) -> bool:
+        """Attach optional Redis client for cross-worker job status telemetry."""
+        target = (redis_url if redis_url is not None else self.redis_url).strip()
+        if not target:
+            return False
+        try:
+            import redis.asyncio as aioredis
+
+            client = aioredis.from_url(target, decode_responses=True, socket_connect_timeout=3.0)
+            await client.ping()
+            self._redis = client
+            self.redis_connected = True
+            return True
+        except Exception:
+            self._redis = None
+            self.redis_connected = False
+            return False
+
+    async def close_redis(self) -> None:
+        """Close optional Redis client on shutdown."""
+        if self._redis is not None:
+            from contextlib import suppress
+
+            with suppress(Exception):
+                await self._redis.aclose()
+            self._redis = None
+        self.redis_connected = False
+
+    async def _mirror_job_to_redis(self, key: str, payload: dict[str, Any]) -> None:
+        if not self.redis_connected or self._redis is None:
+            return
+        import json
+        from contextlib import suppress
+
+        with suppress(Exception):
+            await self._redis.set(key, json.dumps(payload, ensure_ascii=False), ex=86400)
 
     def _publish(self, state: ActiveJobState, event: dict[str, Any]) -> None:
         state.events.append(event)
         for q in list(state.subscribers):
             q.put_nowait(event)
 
-    async def start_async_run(self, request: OptimizationRequest) -> str:
+    async def start_async_run(
+        self, request: OptimizationRequest, *, workspace_id: str | None = None
+    ) -> str:
         """Launch optimization in worker thread and stream convergence events over SSE."""
-        dataset = self.repo.get_dataset(request.dataset_id)
+        dataset = self.repo.get_dataset(request.dataset_id, workspace_id=workspace_id)
         run_id = f"run-{uuid.uuid4().hex[:10]}"
         state = ActiveJobState(run_id=run_id)
         self.jobs[run_id] = state
         loop = asyncio.get_running_loop()
+        await self._mirror_job_to_redis(
+            f"optiforge:run:{run_id}",
+            {"run_id": run_id, "workspace_id": workspace_id or "default", "status": "running"},
+        )
 
         def _on_progress(pt: ConvergencePoint) -> None:
             loop.call_soon_threadsafe(
@@ -186,7 +237,7 @@ class OptimizationJobManager:
                     run_id=run_id,
                     on_progress=_on_progress,
                 )
-                self.repo.save_run(result)
+                self.repo.save_run(result, workspace_id=workspace_id)
                 val_errors = [
                     {
                         "source_name": "ZeroTrustValidator",
@@ -210,6 +261,14 @@ class OptimizationJobManager:
                 )
                 state.result = result
                 state.status = "completed"
+                await self._mirror_job_to_redis(
+                    f"optiforge:run:{run_id}",
+                    {
+                        "run_id": run_id,
+                        "workspace_id": workspace_id or "default",
+                        "status": "completed",
+                    },
+                )
                 self._publish(
                     state,
                     {"type": "completed", "data": result.model_dump()},
@@ -227,6 +286,15 @@ class OptimizationJobManager:
                 )
                 state.status = "failed"
                 state.error = str(exc)
+                await self._mirror_job_to_redis(
+                    f"optiforge:run:{run_id}",
+                    {
+                        "run_id": run_id,
+                        "workspace_id": workspace_id or "default",
+                        "status": "failed",
+                        "error": str(exc),
+                    },
+                )
                 self._publish(
                     state,
                     {"type": "error", "data": {"message": str(exc)}},
@@ -235,12 +303,12 @@ class OptimizationJobManager:
         asyncio.create_task(_runner())
         return run_id
 
-    async def subscribe(self, run_id: str) -> Any:
+    async def subscribe(self, run_id: str, *, workspace_id: str | None = None) -> Any:
         """Async generator yielding historical and live SSE events for a run_id."""
         state = self.jobs.get(run_id)
         if state is None:
             # Check persisted completed runs
-            run = self.repo.get_run(run_id)
+            run = self.repo.get_run(run_id, workspace_id=workspace_id)
             yield {"type": "completed", "data": run.model_dump()}
             return
 
@@ -334,9 +402,13 @@ class OptimizationJobManager:
             "created_at": rec["created_at"],
         }
 
-    def get_universal_job(self, job_id: str) -> dict[str, Any] | None:
+    def get_universal_job(
+        self, job_id: str, *, workspace_id: str | None = None
+    ) -> dict[str, Any] | None:
         """Retrieve status & payload for a queued Universal / Hypercube worker job."""
         mem = self.universal_jobs.get(job_id)
         if mem is not None:
+            if workspace_id is not None and mem.get("workspace_id") != workspace_id:
+                return None
             return mem
-        return self.repo.get_universal_job(job_id)
+        return self.repo.get_universal_job(job_id, workspace_id=workspace_id)

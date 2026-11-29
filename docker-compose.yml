@@ -14,19 +14,43 @@ services:
       timeout: 5s
       retries: 5
 
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
   optiforge:
     build: .
     restart: unless-stopped
     depends_on:
       postgres:
         condition: service_healthy
+      redis:
+        condition: service_healthy
     environment:
+      OPTIFORGE_ENV: ${OPTIFORGE_ENV:-prod}
       OPTIFORGE_DATA_DIR: /app/data
       OPTIFORGE_DB_PATH: /app/data/optiforge.db
       OPTIFORGE_DATABASE_URL: postgresql://optiforge:${POSTGRES_PASSWORD:-optiforge-change-me}@postgres:5432/optiforge
-      OPTIFORGE_REQUIRE_AUTH: ${OPTIFORGE_REQUIRE_AUTH:-0}
-      OPTIFORGE_SESSION_SECRET: ${OPTIFORGE_SESSION_SECRET:-change-this-session-secret-in-prod}
+      OPTIFORGE_REDIS_URL: redis://redis:6379/0
+      OPTIFORGE_REQUIRE_AUTH: ${OPTIFORGE_REQUIRE_AUTH:-1}
+      OPTIFORGE_SESSION_SECRET: ${OPTIFORGE_SESSION_SECRET:?Set strong OPTIFORGE_SESSION_SECRET}
+      OPTIFORGE_CORS_ORIGINS: ${OPTIFORGE_CORS_ORIGINS:-https://app.optiforge.local}
+      OPTIFORGE_RATE_LIMIT_RPM: ${OPTIFORGE_RATE_LIMIT_RPM:-300}
+      OPTIFORGE_LOGIN_RATE_LIMIT_RPM: ${OPTIFORGE_LOGIN_RATE_LIMIT_RPM:-20}
+      OPTIFORGE_MAX_HYPERCUBE_CELLS: ${OPTIFORGE_MAX_HYPERCUBE_CELLS:-50000}
       OPTIFORGE_MAX_WORKERS: ${OPTIFORGE_MAX_WORKERS:-4}
+      OPTIFORGE_S3_BUCKET: ${OPTIFORGE_S3_BUCKET:-}
+      OPTIFORGE_S3_ENDPOINT: ${OPTIFORGE_S3_ENDPOINT:-}
+      OPTIFORGE_S3_ACCESS_KEY: ${OPTIFORGE_S3_ACCESS_KEY:-}
+      OPTIFORGE_S3_SECRET_KEY: ${OPTIFORGE_S3_SECRET_KEY:-}
     volumes:
       - app_data:/app/data
     expose:
@@ -47,6 +71,7 @@ services:
 
 volumes:
   pg_data:
+  redis_data:
   app_data:
   caddy_data:
   caddy_config:

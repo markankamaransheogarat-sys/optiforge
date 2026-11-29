@@ -15,6 +15,7 @@ from pathlib import Path
 
 from app.domain.errors import DatasetValidationError, OptimisticLockError, ResourceNotFoundError
 from app.domain.models import DatasetSummary, OptimizationResult, ProblemDataset
+from app.storage.migrations import apply_sqlite_migrations, render_postgres_full_ddl
 from app.universal.hypercube import HypercubeModel, HypercubeSolveResponse
 from app.universal.models import (
     AuditTrailEntry,
@@ -253,18 +254,8 @@ class OptiForgeRepository:
                 );
                 """
             )
-            # Idempotent multi-tenant workspace column migrations for existing databases
-            for tbl in ("datasets", "universal_models", "audit_trail"):
-                cols = {r["name"] for r in conn.execute(f"PRAGMA table_info({tbl})").fetchall()}
-                if "workspace_id" not in cols:
-                    conn.execute(
-                        f"ALTER TABLE {tbl} ADD COLUMN workspace_id TEXT NOT NULL DEFAULT 'default'"
-                    )
-            scn_cols = {
-                r["name"] for r in conn.execute("PRAGMA table_info(universal_scenarios)").fetchall()
-            }
-            if "model_snapshot_json" not in scn_cols:
-                conn.execute("ALTER TABLE universal_scenarios ADD COLUMN model_snapshot_json TEXT")
+            # Run versioned idempotent schema migrations (adds workspace_id, snapshots, revoked_tokens, indexes)
+            apply_sqlite_migrations(conn)
             now = datetime.now(UTC).isoformat()
             conn.execute(
                 "INSERT OR IGNORE INTO workspaces (id, name, created_at) VALUES (?, ?, ?)",
@@ -300,12 +291,18 @@ class OptiForgeRepository:
         saved = dataset.model_copy(update={"id": ds_id})
         now = datetime.now(UTC).isoformat()
         with self._conn() as conn:
+            existing = conn.execute(
+                "SELECT workspace_id FROM datasets WHERE id = ?", (ds_id,)
+            ).fetchone()
+            if existing is not None and existing["workspace_id"] != workspace_id:
+                raise ResourceNotFoundError(
+                    f"Dataset '{ds_id}' not found in workspace '{workspace_id}'"
+                )
             conn.execute(
                 """
                 INSERT INTO datasets (id, workspace_id, name, description, payload_json, created_at)
                 VALUES (?, ?, ?, ?, ?, ?)
                 ON CONFLICT(id) DO UPDATE SET
-                    workspace_id = excluded.workspace_id,
                     name = excluded.name,
                     description = excluded.description,
                     payload_json = excluded.payload_json
@@ -314,12 +311,18 @@ class OptiForgeRepository:
             )
         return saved
 
-    def get_dataset(self, dataset_id: str) -> ProblemDataset:
-        """Fetch a dataset by ID or raise ResourceNotFoundError."""
+    def get_dataset(self, dataset_id: str, *, workspace_id: str | None = None) -> ProblemDataset:
+        """Fetch a dataset by ID (optionally scoped to workspace_id) or raise ResourceNotFoundError."""
         with self._conn() as conn:
-            row = conn.execute(
-                "SELECT payload_json FROM datasets WHERE id = ?", (dataset_id,)
-            ).fetchone()
+            if workspace_id is not None:
+                row = conn.execute(
+                    "SELECT payload_json FROM datasets WHERE id = ? AND workspace_id = ?",
+                    (dataset_id, workspace_id),
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    "SELECT payload_json FROM datasets WHERE id = ?", (dataset_id,)
+                ).fetchone()
         if row is None:
             raise ResourceNotFoundError(f"Dataset '{dataset_id}' not found")
         return ProblemDataset.model_validate_json(row["payload_json"])
@@ -355,24 +358,39 @@ class OptiForgeRepository:
             )
         return summaries
 
-    def delete_dataset(self, dataset_id: str) -> None:
+    def delete_dataset(self, dataset_id: str, *, workspace_id: str | None = None) -> None:
         """Delete a dataset and cascading runs."""
         with self._conn() as conn:
-            cur = conn.execute("DELETE FROM datasets WHERE id = ?", (dataset_id,))
+            if workspace_id is not None:
+                cur = conn.execute(
+                    "DELETE FROM datasets WHERE id = ? AND workspace_id = ?",
+                    (dataset_id, workspace_id),
+                )
+            else:
+                cur = conn.execute("DELETE FROM datasets WHERE id = ?", (dataset_id,))
             if cur.rowcount == 0:
                 raise ResourceNotFoundError(f"Dataset '{dataset_id}' not found")
 
-    def save_run(self, result: OptimizationResult) -> OptimizationResult:
+    def save_run(
+        self, result: OptimizationResult, *, workspace_id: str | None = None
+    ) -> OptimizationResult:
         """Persist a completed optimization run."""
         with self._conn() as conn:
+            ws = workspace_id
+            if ws is None:
+                row = conn.execute(
+                    "SELECT workspace_id FROM datasets WHERE id = ?", (result.dataset_id,)
+                ).fetchone()
+                ws = str(row["workspace_id"]) if row else "default"
             conn.execute(
                 """
                 INSERT OR REPLACE INTO optimization_runs
-                (run_id, dataset_id, method, total_cost, runtime_sec, payload_json, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                (run_id, workspace_id, dataset_id, method, total_cost, runtime_sec, payload_json, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     result.run_id,
+                    ws,
                     result.dataset_id,
                     result.method.value,
                     result.kpis.total_cost,
@@ -383,25 +401,49 @@ class OptiForgeRepository:
             )
         return result
 
-    def get_run(self, run_id: str) -> OptimizationResult:
+    def get_run(self, run_id: str, *, workspace_id: str | None = None) -> OptimizationResult:
         """Fetch an optimization run by ID."""
         with self._conn() as conn:
-            row = conn.execute(
-                "SELECT payload_json FROM optimization_runs WHERE run_id = ?",
-                (run_id,),
-            ).fetchone()
+            if workspace_id is not None:
+                row = conn.execute(
+                    "SELECT payload_json FROM optimization_runs WHERE run_id = ? AND workspace_id = ?",
+                    (run_id, workspace_id),
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    "SELECT payload_json FROM optimization_runs WHERE run_id = ?",
+                    (run_id,),
+                ).fetchone()
         if row is None:
             raise ResourceNotFoundError(f"Optimization run '{run_id}' not found")
         return OptimizationResult.model_validate_json(row["payload_json"])
 
-    def list_runs(self, dataset_id: str | None = None, limit: int = 25) -> list[dict]:
+    def list_runs(
+        self,
+        dataset_id: str | None = None,
+        limit: int = 25,
+        *,
+        workspace_id: str | None = None,
+    ) -> list[dict]:
         """List recent optimization runs (compact summaries)."""
         with self._conn() as conn:
-            if dataset_id:
+            if dataset_id and workspace_id is not None:
+                rows = conn.execute(
+                    "SELECT run_id, dataset_id, method, total_cost, runtime_sec, payload_json, created_at "
+                    "FROM optimization_runs WHERE dataset_id = ? AND workspace_id = ? ORDER BY created_at DESC LIMIT ?",
+                    (dataset_id, workspace_id, limit),
+                ).fetchall()
+            elif dataset_id:
                 rows = conn.execute(
                     "SELECT run_id, dataset_id, method, total_cost, runtime_sec, payload_json, created_at "
                     "FROM optimization_runs WHERE dataset_id = ? ORDER BY created_at DESC LIMIT ?",
                     (dataset_id, limit),
+                ).fetchall()
+            elif workspace_id is not None:
+                rows = conn.execute(
+                    "SELECT run_id, dataset_id, method, total_cost, runtime_sec, payload_json, created_at "
+                    "FROM optimization_runs WHERE workspace_id = ? ORDER BY created_at DESC LIMIT ?",
+                    (workspace_id, limit),
                 ).fetchall()
             else:
                 rows = conn.execute(
@@ -542,11 +584,15 @@ class OptiForgeRepository:
 
         with self._conn() as conn:
             existing = conn.execute(
-                "SELECT payload_json, created_at, last_result_json FROM universal_models WHERE id = ?",
+                "SELECT workspace_id, payload_json, created_at, last_result_json FROM universal_models WHERE id = ?",
                 (model_id,),
             ).fetchone()
             next_version = 1
             if existing is not None:
+                if existing["workspace_id"] != workspace_id:
+                    raise ResourceNotFoundError(
+                        f"Универсальная модель '{model_id}' не найдена в воркспейсе '{workspace_id}'"
+                    )
                 old_m = UniversalModel.model_validate_json(existing["payload_json"])
                 if (
                     model.expected_version is not None
@@ -621,14 +667,20 @@ class OptiForgeRepository:
         return saved
 
     def get_universal_model(
-        self, model_id: str
+        self, model_id: str, *, workspace_id: str | None = None
     ) -> tuple[UniversalModel, UniversalSolveResult | None]:
         """Fetch saved universal model and its latest solve result."""
         with self._conn() as conn:
-            row = conn.execute(
-                "SELECT payload_json, last_result_json FROM universal_models WHERE id = ?",
-                (model_id,),
-            ).fetchone()
+            if workspace_id is not None:
+                row = conn.execute(
+                    "SELECT payload_json, last_result_json FROM universal_models WHERE id = ? AND workspace_id = ?",
+                    (model_id, workspace_id),
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    "SELECT payload_json, last_result_json FROM universal_models WHERE id = ?",
+                    (model_id,),
+                ).fetchone()
         if row is None:
             raise ResourceNotFoundError(f"Универсальная модель '{model_id}' не найдена")
         model = UniversalModel.model_validate_json(row["payload_json"])
@@ -691,10 +743,16 @@ class OptiForgeRepository:
             )
         return summaries
 
-    def delete_universal_model(self, model_id: str) -> None:
+    def delete_universal_model(self, model_id: str, *, workspace_id: str | None = None) -> None:
         """Delete a persisted universal model and its scenario history."""
         with self._conn() as conn:
-            cur = conn.execute("DELETE FROM universal_models WHERE id = ?", (model_id,))
+            if workspace_id is not None:
+                cur = conn.execute(
+                    "DELETE FROM universal_models WHERE id = ? AND workspace_id = ?",
+                    (model_id, workspace_id),
+                )
+            else:
+                cur = conn.execute("DELETE FROM universal_models WHERE id = ?", (model_id,))
             if cur.rowcount == 0:
                 raise ResourceNotFoundError(f"Универсальная модель '{model_id}' не найдена")
 
@@ -754,10 +812,16 @@ class OptiForgeRepository:
         )
 
     def list_universal_scenarios(
-        self, model_id: str, limit: int = 20
+        self, model_id: str, limit: int = 20, *, workspace_id: str | None = None
     ) -> list[UniversalScenarioRecord]:
         """Return historical scenario runs for a saved universal model."""
         with self._conn() as conn:
+            if workspace_id is not None:
+                owner = conn.execute(
+                    "SELECT workspace_id FROM universal_models WHERE id = ?", (model_id,)
+                ).fetchone()
+                if owner is None or owner["workspace_id"] != workspace_id:
+                    raise ResourceNotFoundError(f"Универсальная модель '{model_id}' не найдена")
             rows = conn.execute(
                 """
                 SELECT scenario_id, model_id, version_tag, status, solver_engine,
@@ -805,7 +869,7 @@ class OptiForgeRepository:
                 "SELECT payload_json, workspace_id FROM universal_models WHERE id = ?",
                 (model_id,),
             ).fetchone()
-            if cur_row is None:
+            if cur_row is None or cur_row["workspace_id"] != workspace_id:
                 raise ResourceNotFoundError(f"Универсальная модель '{model_id}' не найдена")
 
             cur_model = UniversalModel.model_validate_json(cur_row["payload_json"])
@@ -1057,11 +1121,15 @@ class OptiForgeRepository:
         res_json = last_result.model_dump_json() if last_result is not None else None
         with self._conn() as conn:
             existing = conn.execute(
-                "SELECT payload_json, created_at, last_result_json FROM hypercubes WHERE id = ?",
+                "SELECT workspace_id, payload_json, created_at, last_result_json FROM hypercubes WHERE id = ?",
                 (cid,),
             ).fetchone()
             next_version = 1
             if existing is not None:
+                if existing["workspace_id"] != saved.workspace_id:
+                    raise ResourceNotFoundError(
+                        f"Гиперкуб '{cid}' не найден в воркспейсе '{saved.workspace_id}'"
+                    )
                 old_c = HypercubeModel.model_validate_json(existing["payload_json"])
                 if cube.expected_version is not None and cube.expected_version != old_c.version_num:
                     raise OptimisticLockError(
@@ -1115,13 +1183,21 @@ class OptiForgeRepository:
             )
         return saved
 
-    def get_hypercube(self, cube_id: str) -> tuple[HypercubeModel, HypercubeSolveResponse | None]:
+    def get_hypercube(
+        self, cube_id: str, *, workspace_id: str | None = None
+    ) -> tuple[HypercubeModel, HypercubeSolveResponse | None]:
         """Fetch saved HypercubeModel and its last solve snapshot."""
         with self._conn() as conn:
-            row = conn.execute(
-                "SELECT payload_json, last_result_json FROM hypercubes WHERE id = ?",
-                (cube_id,),
-            ).fetchone()
+            if workspace_id is not None:
+                row = conn.execute(
+                    "SELECT payload_json, last_result_json FROM hypercubes WHERE id = ? AND workspace_id = ?",
+                    (cube_id, workspace_id),
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    "SELECT payload_json, last_result_json FROM hypercubes WHERE id = ?",
+                    (cube_id,),
+                ).fetchone()
         if row is None:
             raise ResourceNotFoundError(f"Гиперкуб '{cube_id}' не найден")
         cube = HypercubeModel.model_validate_json(row["payload_json"])
@@ -1231,13 +1307,21 @@ class OptiForgeRepository:
                 (job_id, workspace_id, kind, status, result_json, error, now, finished_at),
             )
 
-    def get_universal_job(self, job_id: str) -> dict[str, object] | None:
+    def get_universal_job(
+        self, job_id: str, *, workspace_id: str | None = None
+    ) -> dict[str, object] | None:
         """Load persisted background worker job record by job_id."""
         with self._conn() as conn:
-            row = conn.execute(
-                "SELECT job_id, workspace_id, kind, status, result_json, error, created_at, finished_at FROM universal_jobs WHERE job_id = ?",
-                (job_id,),
-            ).fetchone()
+            if workspace_id is not None:
+                row = conn.execute(
+                    "SELECT job_id, workspace_id, kind, status, result_json, error, created_at, finished_at FROM universal_jobs WHERE job_id = ? AND workspace_id = ?",
+                    (job_id, workspace_id),
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    "SELECT job_id, workspace_id, kind, status, result_json, error, created_at, finished_at FROM universal_jobs WHERE job_id = ?",
+                    (job_id,),
+                ).fetchone()
         if row is None:
             return None
         return {
@@ -1360,9 +1444,11 @@ class OptiForgeRepository:
         payload = {**pipeline, "id": pid, "workspace_id": ws, "name": name}
         with self._conn() as conn:
             existing = conn.execute(
-                "SELECT created_at, last_run_at, last_status, last_summary FROM sync_pipelines WHERE id = ?",
+                "SELECT workspace_id, created_at, last_run_at, last_status, last_summary FROM sync_pipelines WHERE id = ?",
                 (pid,),
             ).fetchone()
+            if existing is not None and existing["workspace_id"] != ws:
+                raise ResourceNotFoundError(f"Пайплайн '{pid}' не найден в воркспейсе '{ws}'")
             created_at = existing["created_at"] if existing else now
             last_run = existing["last_run_at"] if existing else None
             last_st = existing["last_status"] if existing else "IDLE"
@@ -1418,13 +1504,21 @@ class OptiForgeRepository:
             out.append(p)
         return out
 
-    def get_sync_pipeline(self, pipeline_id: str) -> dict[str, object]:
+    def get_sync_pipeline(
+        self, pipeline_id: str, *, workspace_id: str | None = None
+    ) -> dict[str, object]:
         """Fetch one sync pipeline by ID or raise ResourceNotFoundError."""
         with self._conn() as conn:
-            row = conn.execute(
-                "SELECT payload_json, last_run_at, last_status, last_summary FROM sync_pipelines WHERE id = ?",
-                (pipeline_id,),
-            ).fetchone()
+            if workspace_id is not None:
+                row = conn.execute(
+                    "SELECT payload_json, last_run_at, last_status, last_summary FROM sync_pipelines WHERE id = ? AND workspace_id = ?",
+                    (pipeline_id, workspace_id),
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    "SELECT payload_json, last_run_at, last_status, last_summary FROM sync_pipelines WHERE id = ?",
+                    (pipeline_id,),
+                ).fetchone()
         if row is None:
             raise ResourceNotFoundError(f"Пайплайн '{pipeline_id}' не найден")
         p = json.loads(row["payload_json"])
@@ -1432,6 +1526,14 @@ class OptiForgeRepository:
         p["last_status"] = row["last_status"]
         p["last_summary"] = row["last_summary"]
         return p
+
+    def toggle_sync_pipeline(
+        self, pipeline_id: str, enabled: bool, *, workspace_id: str | None = None
+    ) -> dict[str, object]:
+        """Enable or pause a scheduled ERP sync pipeline."""
+        p = self.get_sync_pipeline(pipeline_id, workspace_id=workspace_id)
+        p["enabled"] = bool(enabled)
+        return self.save_sync_pipeline(p)
 
     def update_sync_pipeline_status(self, pipeline_id: str, status: str, summary: str) -> None:
         """Record execution result of an ERP sync pipeline run."""
@@ -1450,6 +1552,11 @@ class OptiForgeRepository:
         name = str(payload.get("name") or "Новый UX-дашборд")
         clean = {**payload, "id": did, "workspace_id": ws, "name": name, "updated_at": now}
         with self._conn() as conn:
+            existing = conn.execute(
+                "SELECT workspace_id FROM ux_dashboards WHERE id = ?", (did,)
+            ).fetchone()
+            if existing is not None and existing["workspace_id"] != ws:
+                raise ResourceNotFoundError(f"Дашборд '{did}' не найден в воркспейсе '{ws}'")
             conn.execute(
                 """
                 INSERT INTO ux_dashboards (id, workspace_id, name, payload_json, updated_at)
@@ -1473,10 +1580,16 @@ class OptiForgeRepository:
             ).fetchall()
         return [json.loads(r["payload_json"]) for r in rows]
 
-    def delete_ux_dashboard(self, dash_id: str) -> None:
+    def delete_ux_dashboard(self, dash_id: str, *, workspace_id: str | None = None) -> None:
         """Delete a UX dashboard by ID."""
         with self._conn() as conn:
-            cur = conn.execute("DELETE FROM ux_dashboards WHERE id = ?", (dash_id,))
+            if workspace_id is not None:
+                cur = conn.execute(
+                    "DELETE FROM ux_dashboards WHERE id = ? AND workspace_id = ?",
+                    (dash_id, workspace_id),
+                )
+            else:
+                cur = conn.execute("DELETE FROM ux_dashboards WHERE id = ?", (dash_id,))
             if cur.rowcount == 0:
                 raise ResourceNotFoundError(f"Дашборд '{dash_id}' не найден")
 
@@ -1489,8 +1602,11 @@ class OptiForgeRepository:
         clean = {**payload, "id": pid, "workspace_id": ws, "name": name, "updated_at": now}
         with self._conn() as conn:
             existing = conn.execute(
-                "SELECT last_status, last_summary FROM process_chains WHERE id = ?", (pid,)
+                "SELECT workspace_id, last_status, last_summary FROM process_chains WHERE id = ?",
+                (pid,),
             ).fetchone()
+            if existing is not None and existing["workspace_id"] != ws:
+                raise ResourceNotFoundError(f"Процесс '{pid}' не найден в воркспейсе '{ws}'")
             st = existing["last_status"] if existing else "IDLE"
             sm = existing["last_summary"] if existing else ""
             conn.execute(
@@ -1522,13 +1638,21 @@ class OptiForgeRepository:
             out.append(p)
         return out
 
-    def get_process_chain(self, process_id: str) -> dict[str, object]:
+    def get_process_chain(
+        self, process_id: str, *, workspace_id: str | None = None
+    ) -> dict[str, object]:
         """Retrieve a Process chain by ID."""
         with self._conn() as conn:
-            row = conn.execute(
-                "SELECT payload_json, last_status, last_summary FROM process_chains WHERE id = ?",
-                (process_id,),
-            ).fetchone()
+            if workspace_id is not None:
+                row = conn.execute(
+                    "SELECT payload_json, last_status, last_summary FROM process_chains WHERE id = ? AND workspace_id = ?",
+                    (process_id, workspace_id),
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    "SELECT payload_json, last_status, last_summary FROM process_chains WHERE id = ?",
+                    (process_id,),
+                ).fetchone()
         if row is None:
             raise ResourceNotFoundError(f"Процесс '{process_id}' не найден")
         p = json.loads(row["payload_json"])
@@ -1629,13 +1753,25 @@ class OptiForgeRepository:
             return None
         return str(row["key_id"]), str(row["name"]), str(row["workspace_id"]), str(row["role"])
 
-    def revoke_api_key(self, key_id: str, *, actor: str = "director") -> None:
+    def revoke_api_key(
+        self,
+        key_id: str,
+        *,
+        actor: str = "director",
+        workspace_id: str | None = None,
+    ) -> None:
         """Revoke an existing Service API key immediately."""
         now = datetime.now(UTC).isoformat()
         with self._conn() as conn:
-            row = conn.execute(
-                "SELECT workspace_id, name FROM api_keys WHERE key_id = ?", (key_id,)
-            ).fetchone()
+            if workspace_id is not None:
+                row = conn.execute(
+                    "SELECT workspace_id, name FROM api_keys WHERE key_id = ? AND workspace_id = ?",
+                    (key_id, workspace_id),
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    "SELECT workspace_id, name FROM api_keys WHERE key_id = ?", (key_id,)
+                ).fetchone()
             if row is None:
                 raise ResourceNotFoundError(f"API-ключ '{key_id}' не найден")
             conn.execute("UPDATE api_keys SET revoked = 1 WHERE key_id = ?", (key_id,))
@@ -1657,20 +1793,84 @@ class OptiForgeRepository:
                 ),
             )
 
+    def revoke_session_token(self, jti: str, *, username: str = "", expires_at: int = 0) -> None:
+        """Blacklist a session token ID (jti) for logout / token rotation."""
+        now = datetime.now(UTC).isoformat()
+        now_ts = int(datetime.now(UTC).timestamp())
+        with self._conn() as conn:
+            conn.execute("DELETE FROM revoked_tokens WHERE expires_at < ?", (now_ts - 60,))
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO revoked_tokens (jti, username, expires_at, revoked_at)
+                VALUES (?, ?, ?, ?)
+                """,
+                (jti, username, int(expires_at), now),
+            )
+
+    def is_session_token_revoked(self, jti: str) -> bool:
+        """Check whether a session token jti has been revoked."""
+        if not jti:
+            return False
+        with self._conn() as conn:
+            row = conn.execute("SELECT 1 FROM revoked_tokens WHERE jti = ?", (jti,)).fetchone()
+        return row is not None
+
+    def record_artifact(
+        self,
+        *,
+        object_key: str,
+        workspace_id: str,
+        category: str,
+        content_type: str,
+        size_bytes: int,
+        storage_backend: str,
+    ) -> None:
+        """Index stored S3/Local binary artifact metadata for workspace listing."""
+        now = datetime.now(UTC).isoformat()
+        with self._conn() as conn:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO artifact_index
+                (object_key, workspace_id, category, content_type, size_bytes, storage_backend, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    object_key,
+                    workspace_id,
+                    category,
+                    content_type,
+                    size_bytes,
+                    storage_backend,
+                    now,
+                ),
+            )
+
+    def list_artifacts(
+        self, workspace_id: str = "default", limit: int = 50
+    ) -> list[dict[str, object]]:
+        """List workspace binary artifacts indexed in S3/Local object store."""
+        with self._conn() as conn:
+            rows = conn.execute(
+                """
+                SELECT object_key, workspace_id, category, content_type, size_bytes, storage_backend, created_at
+                FROM artifact_index
+                WHERE workspace_id = ?
+                ORDER BY created_at DESC
+                LIMIT ?
+                """,
+                (workspace_id, limit),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def get_schema_migrations(self) -> list[dict[str, str]]:
+        """Return applied schema migration versions from SQLite."""
+        with self._conn() as conn:
+            rows = conn.execute(
+                "SELECT version, name, applied_at FROM schema_migrations ORDER BY version ASC"
+            ).fetchall()
+        return [dict(r) for r in rows]
+
     @staticmethod
     def get_postgres_migration_ddl() -> str:
         """Return PostgreSQL production SaaS migration DDL equivalent for OptiForge schema."""
-        return (
-            "CREATE TABLE IF NOT EXISTS workspaces (id VARCHAR(64) PRIMARY KEY, name TEXT NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW());\n"
-            "CREATE TABLE IF NOT EXISTS datasets (id VARCHAR(64) PRIMARY KEY, workspace_id VARCHAR(64) NOT NULL DEFAULT 'default', name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', payload_json JSONB NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW());\n"
-            "CREATE TABLE IF NOT EXISTS universal_models (id VARCHAR(64) PRIMARY KEY, workspace_id VARCHAR(64) NOT NULL DEFAULT 'default', domain_category VARCHAR(32) NOT NULL, version_tag VARCHAR(64) NOT NULL, name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', payload_json JSONB NOT NULL, last_result_json JSONB, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW());\n"
-            "CREATE TABLE IF NOT EXISTS hypercubes (id VARCHAR(64) PRIMARY KEY, workspace_id VARCHAR(64) NOT NULL DEFAULT 'default', name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', payload_json JSONB NOT NULL, last_result_json JSONB, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW());\n"
-            "CREATE TABLE IF NOT EXISTS workspace_roles (username VARCHAR(128) NOT NULL, workspace_id VARCHAR(64) NOT NULL, role VARCHAR(32) NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), PRIMARY KEY(username, workspace_id));\n"
-            "CREATE TABLE IF NOT EXISTS universal_jobs (job_id VARCHAR(64) PRIMARY KEY, workspace_id VARCHAR(64) NOT NULL DEFAULT 'default', kind VARCHAR(32) NOT NULL, status VARCHAR(32) NOT NULL, result_json JSONB, error TEXT, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), finished_at TIMESTAMPTZ);\n"
-            "CREATE TABLE IF NOT EXISTS comments (id BIGSERIAL PRIMARY KEY, workspace_id VARCHAR(64) NOT NULL DEFAULT 'default', entity_type VARCHAR(32) NOT NULL, entity_id VARCHAR(64) NOT NULL, cell_key TEXT NOT NULL DEFAULT '', author VARCHAR(128) NOT NULL, body TEXT NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW());\n"
-            "CREATE TABLE IF NOT EXISTS sync_pipelines (id VARCHAR(64) PRIMARY KEY, workspace_id VARCHAR(64) NOT NULL DEFAULT 'default', name TEXT NOT NULL, payload_json JSONB NOT NULL, last_run_at TIMESTAMPTZ, last_status VARCHAR(32) NOT NULL DEFAULT 'IDLE', last_summary TEXT NOT NULL DEFAULT '', created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW());\n"
-            "CREATE TABLE IF NOT EXISTS ux_dashboards (id VARCHAR(64) PRIMARY KEY, workspace_id VARCHAR(64) NOT NULL DEFAULT 'default', name TEXT NOT NULL, payload_json JSONB NOT NULL, updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW());\n"
-            "CREATE TABLE IF NOT EXISTS process_chains (id VARCHAR(64) PRIMARY KEY, workspace_id VARCHAR(64) NOT NULL DEFAULT 'default', name TEXT NOT NULL, payload_json JSONB NOT NULL, last_status VARCHAR(32) NOT NULL DEFAULT 'IDLE', last_summary TEXT NOT NULL DEFAULT '', updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW());\n"
-            "CREATE TABLE IF NOT EXISTS api_keys (key_id VARCHAR(64) PRIMARY KEY, workspace_id VARCHAR(64) NOT NULL DEFAULT 'default', name TEXT NOT NULL, key_prefix VARCHAR(32) NOT NULL, key_hash VARCHAR(128) NOT NULL, role VARCHAR(32) NOT NULL, created_by VARCHAR(128) NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), revoked BOOLEAN NOT NULL DEFAULT FALSE);\n"
-            "CREATE TABLE IF NOT EXISTS audit_trail (id BIGSERIAL PRIMARY KEY, workspace_id VARCHAR(64) NOT NULL DEFAULT 'default', entity_type VARCHAR(32) NOT NULL, entity_id VARCHAR(64) NOT NULL, actor VARCHAR(128) NOT NULL, action VARCHAR(32) NOT NULL, field TEXT NOT NULL DEFAULT '', old_value TEXT NOT NULL DEFAULT '', new_value TEXT NOT NULL DEFAULT '', created_at TIMESTAMPTZ NOT NULL DEFAULT NOW());"
-        )
+        return render_postgres_full_ddl()

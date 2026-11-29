@@ -166,15 +166,22 @@ async def execute_sync_pipeline(
 async def run_scheduler_loop(
     app_state: Any,
     *,
-    poll_interval_sec: float = 30.0,
+    poll_interval_sec: float | None = None,
 ) -> None:
     """Periodic background scheduler running enabled ERP pipelines with interval_min > 0."""
+    settings: Settings = app_state.settings
+    interval = float(
+        poll_interval_sec if poll_interval_sec is not None else settings.scheduler_poll_sec
+    )
+    interval = max(1.0, interval)
+    if not getattr(settings, "scheduler_enabled", True):
+        return
     while True:
         try:
-            await asyncio.sleep(poll_interval_sec)
+            await asyncio.sleep(interval)
             repo: OptiForgeRepository = app_state.repo
-            settings: Settings = app_state.settings
             policy: NeuroSchedulePolicy = app_state.policy
+            bus = getattr(app_state, "event_bus", None)
             now = datetime.now(UTC)
             for p in repo.list_sync_pipelines():
                 if not p.get("enabled", True):
@@ -194,8 +201,18 @@ async def run_scheduler_loop(
                         due = True
                 if due:
                     with suppress(Exception):
-                        await execute_sync_pipeline(p, settings, repo, policy)
+                        rep = await execute_sync_pipeline(p, settings, repo, policy)
+                        app_state.scheduler_runs_total = (
+                            getattr(app_state, "scheduler_runs_total", 0) + 1
+                        )
+                        app_state.scheduler_last_run_at = datetime.now(UTC).isoformat()
+                        if bus is not None:
+                            await bus.broadcast(
+                                str(p.get("workspace_id") or "default"),
+                                "pipeline_synced",
+                                rep,
+                            )
         except asyncio.CancelledError:
             return
         except Exception:
-            await asyncio.sleep(poll_interval_sec)
+            await asyncio.sleep(interval)

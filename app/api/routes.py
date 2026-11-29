@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import hmac
 import json
+import secrets
 import time
 from pathlib import Path
 from typing import Annotated, Any
@@ -152,14 +154,15 @@ from app.universal.variance import (
 )
 
 
-def _sign_session_token(username: str, role: str, secret: str) -> str:
-    exp = int(time.time()) + 86400 * 7
-    payload_b64 = base64.urlsafe_b64encode(f"{username}|{role}|{exp}".encode()).decode()
+def _sign_session_token(username: str, role: str, secret: str, ttl_sec: int = 86400 * 7) -> str:
+    exp = int(time.time()) + max(60, int(ttl_sec))
+    jti = secrets.token_hex(12)
+    payload_b64 = base64.urlsafe_b64encode(f"{username}|{role}|{exp}|{jti}".encode()).decode()
     sig = hmac.new(secret.encode("utf-8"), payload_b64.encode("utf-8"), hashlib.sha256).hexdigest()
     return f"sess.{payload_b64}.{sig}"
 
 
-def _verify_session_token(token: str, secret: str) -> tuple[str, str] | None:
+def _parse_session_token(token: str, secret: str) -> tuple[str, str, int, str] | None:
     parts = token.split(".")
     if len(parts) != 3 or parts[0] != "sess":
         return None
@@ -171,12 +174,32 @@ def _verify_session_token(token: str, secret: str) -> tuple[str, str] | None:
         return None
     try:
         raw = base64.urlsafe_b64decode(payload_b64.encode()).decode()
-        username, role, exp_s = raw.split("|", 2)
-        if int(exp_s) < int(time.time()):
+        chunks = raw.split("|")
+        if len(chunks) == 3:
+            username, role, exp_s = chunks
+            jti = ""
+        elif len(chunks) == 4:
+            username, role, exp_s, jti = chunks
+        else:
             return None
-        return username, role
+        exp = int(exp_s)
+        if exp < int(time.time()):
+            return None
+        return username, role, exp, jti
     except Exception:
         return None
+
+
+def _verify_session_token(
+    token: str, secret: str, repo: OptiForgeRepository | None = None
+) -> tuple[str, str] | None:
+    parsed = _parse_session_token(token, secret)
+    if parsed is None:
+        return None
+    username, role, _, jti = parsed
+    if jti and repo is not None and repo.is_session_token_revoked(jti):
+        return None
+    return username, role
 
 
 async def _verify_api_token(request: Request) -> None:
@@ -188,6 +211,7 @@ async def _verify_api_token(request: Request) -> None:
         return
 
     settings = request.app.state.settings
+    repo_inst = getattr(request.app.state, "repo", None)
     auth_hdr = request.headers.get("Authorization", "")
     supplied = auth_hdr[7:].strip() if auth_hdr.lower().startswith("bearer ") else ""
 
@@ -195,9 +219,11 @@ async def _verify_api_token(request: Request) -> None:
     actor_role = "director"
 
     if supplied and supplied.startswith("sess."):
-        parsed = _verify_session_token(supplied, settings.session_secret)
+        parsed = _verify_session_token(supplied, settings.session_secret, repo=repo_inst)
         if parsed is None:
-            raise HTTPException(status_code=401, detail="Недействительная или просроченная сессия")
+            raise HTTPException(
+                status_code=401, detail="Недействительная, отозванная или просроченная сессия"
+            )
         actor_user, actor_role = parsed
     elif supplied and supplied.startswith("ofk_"):
         repo_inst = getattr(request.app.state, "repo", None)
@@ -307,7 +333,7 @@ async def list_datasets(request: Request) -> list[dict[str, Any]]:
 async def get_dataset(dataset_id: str, request: Request) -> ProblemDataset:
     """Get full dataset JSON including machines, jobs, setups, and materials."""
     _, repo, _, _ = _deps(request)
-    return repo.get_dataset(dataset_id)
+    return repo.get_dataset(dataset_id, workspace_id=_workspace_id(request))
 
 
 @router.post("/datasets")
@@ -322,7 +348,7 @@ async def create_or_update_dataset(dataset: ProblemDataset, request: Request) ->
 async def delete_dataset(dataset_id: str, request: Request) -> dict[str, str]:
     """Delete a dataset by ID."""
     _, repo, _, _ = _deps(request)
-    repo.delete_dataset(dataset_id)
+    repo.delete_dataset(dataset_id, workspace_id=_workspace_id(request))
     return {"deleted": dataset_id}
 
 
@@ -549,8 +575,8 @@ async def load_reference_template(template_id: str, request: Request) -> Problem
 async def download_dataset_template(dataset_id: str, request: Request) -> Response:
     """Export dataset as an editable multi-sheet Excel workbook."""
     _, repo, _, _ = _deps(request)
-    ds = repo.get_dataset(dataset_id)
-    xlsx_bytes = export_dataset_template_xlsx(ds)
+    ds = repo.get_dataset(dataset_id, workspace_id=_workspace_id(request))
+    xlsx_bytes = await asyncio.to_thread(export_dataset_template_xlsx, ds)
     return Response(
         content=xlsx_bytes,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -560,18 +586,19 @@ async def download_dataset_template(dataset_id: str, request: Request) -> Respon
 
 @router.post("/optimize")
 async def optimize_sync(req: OptimizationRequest, request: Request) -> OptimizationResult:
-    """Run synchronous optimization and return full schedule, KPIs, and audit report."""
+    """Run synchronous optimization in worker thread and return full schedule, KPIs, and audit report."""
     _, repo, policy, _ = _deps(request)
-    ds = repo.get_dataset(req.dataset_id)
-    result = execute_optimization_sync(ds, req, policy)
-    return repo.save_run(result)
+    ws = _workspace_id(request)
+    ds = repo.get_dataset(req.dataset_id, workspace_id=ws)
+    result = await asyncio.to_thread(execute_optimization_sync, ds, req, policy)
+    return repo.save_run(result, workspace_id=ws)
 
 
 @router.post("/optimize/async")
 async def optimize_async(req: OptimizationRequest, request: Request) -> dict[str, str]:
     """Start background optimization job and return run_id for SSE streaming."""
     _, _, _, job_manager = _deps(request)
-    run_id = await job_manager.start_async_run(req)
+    run_id = await job_manager.start_async_run(req, workspace_id=_workspace_id(request))
     return {"run_id": run_id, "stream_url": f"/api/runs/{run_id}/stream"}
 
 
@@ -579,9 +606,10 @@ async def optimize_async(req: OptimizationRequest, request: Request) -> dict[str
 async def stream_run(run_id: str, request: Request) -> StreamingResponse:
     """Stream live convergence telemetry and final schedule over Server-Sent Events."""
     _, _, _, job_manager = _deps(request)
+    ws = _workspace_id(request)
 
     async def _event_gen():
-        async for ev in job_manager.subscribe(run_id):
+        async for ev in job_manager.subscribe(run_id, workspace_id=ws):
             yield f"event: {ev['type']}\ndata: {json.dumps(ev['data'])}\n\n"
 
     return StreamingResponse(
@@ -597,23 +625,40 @@ async def list_runs(
 ) -> list[dict[str, Any]]:
     """List recent optimization runs."""
     _, repo, _, _ = _deps(request)
-    return repo.list_runs(dataset_id=dataset_id, limit=limit)
+    return repo.list_runs(dataset_id=dataset_id, limit=limit, workspace_id=_workspace_id(request))
 
 
 @router.get("/runs/{run_id}")
 async def get_run(run_id: str, request: Request) -> OptimizationResult:
     """Retrieve full optimization result by run_id."""
     _, repo, _, _ = _deps(request)
-    return repo.get_run(run_id)
+    return repo.get_run(run_id, workspace_id=_workspace_id(request))
 
 
 @router.get("/runs/{run_id}/export.xlsx")
 async def export_run_xlsx(run_id: str, request: Request) -> Response:
     """Export optimized schedule, machine utilization, and KPIs as Excel workbook."""
     _, repo, _, _ = _deps(request)
+    ws = _workspace_id(request)
     t0 = time.monotonic()
-    run = repo.get_run(run_id)
-    xlsx_bytes = export_schedule_report_xlsx(run)
+    run = repo.get_run(run_id, workspace_id=ws)
+    xlsx_bytes = await asyncio.to_thread(export_schedule_report_xlsx, run)
+    store = getattr(request.app.state, "object_store", None)
+    if store is not None:
+        key = f"exports/{ws}/{run.dataset_id}_{run.run_id}.xlsx"
+        backend = store.put_bytes(
+            key,
+            xlsx_bytes,
+            content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        )
+        repo.record_artifact(
+            object_key=key,
+            workspace_id=ws,
+            category="xlsx",
+            content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            size_bytes=len(xlsx_bytes),
+            storage_backend=backend,
+        )
     repo.record_script_log(
         script_code="EXP_XLSX",
         script_name=f"Экспорт плана и KPI в Excel ({run.method.value.upper()})",
@@ -652,16 +697,15 @@ async def neural_status(request: Request) -> dict[str, Any]:
 async def train_neural(req: NeuralTrainRequest, request: Request) -> dict[str, Any]:
     """Trigger self-supervised imitation training on elite ALNS solutions."""
     settings, repo, policy, _ = _deps(request)
+    ws = _workspace_id(request)
     extra = (
-        [
-            repo.get_dataset(d.id)
-            for d in repo.list_datasets(workspace_id=_workspace_id(request))[:4]
-        ]
+        [repo.get_dataset(d.id, workspace_id=ws) for d in repo.list_datasets(workspace_id=ws)[:4]]
         if req.include_stored_datasets
         else None
     )
     t0 = time.monotonic()
-    summary = train_neural_policy(
+    summary = await asyncio.to_thread(
+        train_neural_policy,
         policy,
         num_instances=req.num_instances,
         epochs=req.epochs,
@@ -669,6 +713,13 @@ async def train_neural(req: NeuralTrainRequest, request: Request) -> dict[str, A
         save_path=settings.neural_weights_path,
         seed=req.seed,
     )
+    store = getattr(request.app.state, "object_store", None)
+    if store is not None:
+        store.sync_file_up(
+            settings.neural_weights_path,
+            "models/neuro_policy.npz",
+            content_type="application/octet-stream",
+        )
     repo.record_script_log(
         script_code="TRAIN_MLP",
         script_name="Дообучение нейросети NeuroSchedule MLP",
@@ -699,7 +750,7 @@ async def benchmark_all_methods(
 ) -> dict[str, Any]:
     """Run head-to-head benchmark across EDD, SPT, WSPT, MIN_SETUP, ALNS, and NEURO_ALNS."""
     _, repo, policy, _ = _deps(request)
-    ds = repo.get_dataset(dataset_id)
+    ds = repo.get_dataset(dataset_id, workspace_id=_workspace_id(request))
     results: list[dict[str, Any]] = []
     for method in (
         SolverMethod.EDD,
@@ -717,7 +768,7 @@ async def benchmark_all_methods(
             workers=1 if method not in (SolverMethod.ALNS, SolverMethod.NEURO_ALNS) else 2,
             compare_baselines=False,
         )
-        res = execute_optimization_sync(ds, opt_req, policy)
+        res = await asyncio.to_thread(execute_optimization_sync, ds, opt_req, policy)
         results.append(
             {
                 "method": method.value,
@@ -904,23 +955,27 @@ async def get_olap_multicube(
 ) -> dict[str, Any]:
     """Return OLAP dimensions, material balance ledger, flowchart, and version delta cube."""
     _, repo, _, _ = _deps(request)
-    ds = repo.get_dataset(dataset_id)
-    versions = repo.list_runs(dataset_id=dataset_id, limit=25)
+    ws = _workspace_id(request)
+    ds = repo.get_dataset(dataset_id, workspace_id=ws)
+    versions = repo.list_runs(dataset_id=dataset_id, limit=25, workspace_id=ws)
 
     active_run: OptimizationResult | None = None
     if run_id:
-        active_run = repo.get_run(run_id)
+        active_run = repo.get_run(run_id, workspace_id=ws)
     elif versions:
-        active_run = repo.get_run(versions[0]["run_id"])
+        active_run = repo.get_run(versions[0]["run_id"], workspace_id=ws)
 
     compare_run: OptimizationResult | None = None
     if compare_run_id:
-        compare_run = repo.get_run(compare_run_id)
+        compare_run = repo.get_run(compare_run_id, workspace_id=ws)
     elif len(versions) >= 2:
-        compare_run = repo.get_run(versions[1]["run_id"])
+        compare_run = repo.get_run(versions[1]["run_id"], workspace_id=ws)
 
-    custom_formulas = repo.get_kv(f"olap_formulas:{dataset_id}")
-    return build_multicube_bundle(
+    custom_formulas = repo.get_kv(f"olap_formulas:{ws}:{dataset_id}")
+    if custom_formulas is None:
+        custom_formulas = repo.get_kv(f"olap_formulas:{dataset_id}")
+    return await asyncio.to_thread(
+        build_multicube_bundle,
         ds,
         versions=versions,
         active_run=active_run,
@@ -940,7 +995,11 @@ class OlapFormulaItem(BaseModel):
 async def get_olap_formulas(dataset_id: str, request: Request) -> list[dict[str, str]]:
     """Return custom calculated formulas stored for a dataset's MultiCube."""
     _, repo, _, _ = _deps(request)
-    raw = repo.get_kv(f"olap_formulas:{dataset_id}")
+    ws = _workspace_id(request)
+    repo.get_dataset(dataset_id, workspace_id=ws)
+    raw = repo.get_kv(f"olap_formulas:{ws}:{dataset_id}")
+    if raw is None:
+        raw = repo.get_kv(f"olap_formulas:{dataset_id}")
     return raw if isinstance(raw, list) else []
 
 
@@ -952,8 +1011,10 @@ async def save_olap_formulas(
 ) -> list[dict[str, str]]:
     """Persist custom AST formulas for a dataset's MultiCube."""
     _, repo, _, _ = _deps(request)
+    ws = _workspace_id(request)
+    repo.get_dataset(dataset_id, workspace_id=ws)
     payload = [f.model_dump() for f in formulas]
-    repo.save_kv(f"olap_formulas:{dataset_id}", payload)
+    repo.save_kv(f"olap_formulas:{ws}:{dataset_id}", payload)
     return payload
 
 
@@ -967,15 +1028,17 @@ async def monte_carlo_stress_test(
 ) -> MonteCarloReport:
     """Run P50/P95 stochastic Monte Carlo simulation over an existing schedule."""
     _, repo, _, _ = _deps(request)
-    ds = repo.get_dataset(dataset_id)
+    ws = _workspace_id(request)
+    ds = repo.get_dataset(dataset_id, workspace_id=ws)
     if run_id:
-        run_res = repo.get_run(run_id)
+        run_res = repo.get_run(run_id, workspace_id=ws)
     else:
-        runs = repo.list_runs(dataset_id, limit=1)
+        runs = repo.list_runs(dataset_id, limit=1, workspace_id=ws)
         if not runs:
             raise OptiForgeError("Сначала выполните оптимизацию расписания для Монте-Карло теста")
-        run_res = repo.get_run(runs[0]["run_id"])
-    return run_monte_carlo_stress_test(
+        run_res = repo.get_run(runs[0]["run_id"], workspace_id=ws)
+    return await asyncio.to_thread(
+        run_monte_carlo_stress_test,
         ds,
         run_res,
         simulations=max(20, min(simulations, 500)),
@@ -987,8 +1050,8 @@ async def monte_carlo_stress_test(
 async def compute_aps_pareto_frontier(dataset_id: str, request: Request) -> ParetoFrontierResponse:
     """Compute multi-objective Cost vs OTIF SLA Pareto trade-off frontier."""
     _, repo, policy, _ = _deps(request)
-    ds = repo.get_dataset(dataset_id)
-    return compute_pareto_frontier(ds, policy)
+    ds = repo.get_dataset(dataset_id, workspace_id=_workspace_id(request))
+    return await asyncio.to_thread(compute_pareto_frontier, ds, policy)
 
 
 # --- Universal Business & Financial Mix Optimizer (HiGHS LP/MILP + Nonlinear) ---
@@ -1004,7 +1067,7 @@ async def get_universal_templates() -> list[UniversalModel]:
 async def solve_universal(model: UniversalModel, request: Request) -> UniversalSolveResult:
     """Solve any arbitrary business/banking/resource allocation model using HiGHS LP/MILP."""
     _, repo, _, _ = _deps(request)
-    res = solve_universal_model(model)
+    res = await asyncio.to_thread(solve_universal_model, model)
     repo.record_script_log(
         script_code="SOLVE_UNIVERSAL",
         script_name=f"Универсальный солвер ({model.name})",
@@ -1039,7 +1102,9 @@ async def save_universal_model_endpoint(
     _, repo, _, _ = _deps(request)
     actor = getattr(request.state, "actor_username", "planner@optiforge.local")
     ws = _workspace_id(request)
-    res: UniversalSolveResult | None = solve_universal_model(model) if solve_now else None
+    res: UniversalSolveResult | None = (
+        await asyncio.to_thread(solve_universal_model, model) if solve_now else None
+    )
     saved = repo.save_universal_model(model, last_result=res, actor=actor, workspace_id=ws)
     if res is not None and saved.id:
         res = res.model_copy(update={"model_id": saved.id})
@@ -1071,8 +1136,9 @@ async def save_universal_model_endpoint(
 async def get_saved_universal_model(model_id: str, request: Request) -> dict[str, Any]:
     """Retrieve a saved universal model, latest result, and scenario history."""
     _, repo, _, _ = _deps(request)
-    model, last_res = repo.get_universal_model(model_id)
-    scenarios = repo.list_universal_scenarios(model_id)
+    ws = _workspace_id(request)
+    model, last_res = repo.get_universal_model(model_id, workspace_id=ws)
+    scenarios = repo.list_universal_scenarios(model_id, workspace_id=ws)
     return {"model": model, "last_result": last_res, "scenarios": scenarios}
 
 
@@ -1080,7 +1146,7 @@ async def get_saved_universal_model(model_id: str, request: Request) -> dict[str
 async def delete_saved_universal_model(model_id: str, request: Request) -> dict[str, str]:
     """Delete a saved universal model from SQLite."""
     _, repo, _, _ = _deps(request)
-    repo.delete_universal_model(model_id)
+    repo.delete_universal_model(model_id, workspace_id=_workspace_id(request))
     return {"status": "deleted", "model_id": model_id}
 
 
@@ -1092,11 +1158,12 @@ async def solve_saved_universal_model(
 ) -> UniversalSolveResult:
     """Re-solve a persisted universal model under a named scenario version and snapshot it."""
     _, repo, _, _ = _deps(request)
-    model, _ = repo.get_universal_model(model_id)
+    ws = _workspace_id(request)
+    model, _ = repo.get_universal_model(model_id, workspace_id=ws)
     if version_tag:
         model = model.model_copy(update={"version_tag": version_tag})
-        repo.save_universal_model(model, workspace_id=_workspace_id(request))
-    res = solve_universal_model(model)
+        repo.save_universal_model(model, workspace_id=ws)
+    res = await asyncio.to_thread(solve_universal_model, model)
     repo.save_universal_scenario(model_id, res)
     repo.record_script_log(
         script_code="SCENARIO_SOLVE",
@@ -1114,14 +1181,14 @@ async def solve_saved_universal_model(
 async def get_universal_scenarios(model_id: str, request: Request) -> list[UniversalScenarioRecord]:
     """List scenario snapshots (Fact / Plan / Stress) for a saved universal model."""
     _, repo, _, _ = _deps(request)
-    return repo.list_universal_scenarios(model_id)
+    return repo.list_universal_scenarios(model_id, workspace_id=_workspace_id(request))
 
 
 @router.post("/universal/export-xlsx")
 async def export_universal_xlsx(model: UniversalModel) -> Response:
     """Solve and export any UniversalModel to a multi-sheet .xlsx workbook."""
-    res = solve_universal_model(model)
-    raw = export_universal_model_xlsx(model, result=res)
+    res = await asyncio.to_thread(solve_universal_model, model)
+    raw = await asyncio.to_thread(export_universal_model_xlsx, model, result=res)
     return Response(
         content=raw,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -1165,6 +1232,7 @@ async def compare_saved_universal_scenarios(
 ) -> ScenarioCompareResponse:
     """Compare two scenario snapshots (Fact vs Plan vs Stress) variable by variable."""
     _, repo, _, _ = _deps(request)
+    repo.get_universal_model(model_id, workspace_id=_workspace_id(request))
     return compare_universal_scenarios(repo, model_id, scenario_a, scenario_b)
 
 
@@ -1176,9 +1244,10 @@ async def transition_model_workflow(
 ) -> UniversalModel:
     """OptiFlow governance status transition: DRAFT -> IN_REVIEW -> APPROVED -> LOCKED."""
     _, repo, _, _ = _deps(request)
+    ws = _workspace_id(request)
     actor = getattr(request.state, "actor_username", "planner@optiforge.local")
     role = getattr(request.state, "actor_role", "director")
-    model, _ = repo.get_universal_model(model_id)
+    model, _ = repo.get_universal_model(model_id, workspace_id=ws)
     old_status = model.workflow_status
 
     if (old_status == "LOCKED" or req.status in ("APPROVED", "LOCKED")) and role != "director":
@@ -1212,7 +1281,7 @@ async def transition_model_workflow(
 @router.post("/universal/breakback")
 async def universal_top_down_breakback(req: BreakbackRequest) -> BreakbackResponse:
     """Anaplan/Optimacros Top-Down Breakback disaggregation respecting [lb, ub]."""
-    return apply_top_down_breakback(req)
+    return await asyncio.to_thread(apply_top_down_breakback, req)
 
 
 # --- Cross-Domain Enterprise IBP Cascade ---
@@ -1274,7 +1343,9 @@ async def auth_register_initial(req: AuthLoginRequest, request: Request) -> dict
     user = repo.upsert_user(
         req.username, req.password, role="director", display_name=req.display_name
     )
-    token = _sign_session_token(user["username"], user["role"], settings.session_secret)
+    token = _sign_session_token(
+        user["username"], user["role"], settings.session_secret, ttl_sec=settings.session_ttl_sec
+    )
     return {"token": token, "user": user}
 
 
@@ -1285,8 +1356,46 @@ async def auth_login(req: AuthLoginRequest, request: Request) -> dict[str, Any]:
     user = repo.verify_user(req.username, req.password)
     if user is None:
         raise HTTPException(status_code=401, detail="Неверный логин или пароль")
-    token = _sign_session_token(user["username"], user["role"], settings.session_secret)
+    token = _sign_session_token(
+        user["username"], user["role"], settings.session_secret, ttl_sec=settings.session_ttl_sec
+    )
     return {"token": token, "user": user}
+
+
+@router.post("/auth/logout")
+async def auth_logout(request: Request) -> dict[str, str]:
+    """Revoke active session token immediately (blacklist jti until expiry)."""
+    settings, repo, _, _ = _deps(request)
+    auth_hdr = request.headers.get("Authorization", "")
+    supplied = auth_hdr[7:].strip() if auth_hdr.lower().startswith("bearer ") else ""
+    if supplied.startswith("sess."):
+        parsed = _parse_session_token(supplied, settings.session_secret)
+        if parsed and parsed[3]:
+            repo.revoke_session_token(parsed[3], username=parsed[0], expires_at=parsed[2])
+            return {"status": "logged_out", "jti": parsed[3]}
+    return {"status": "logged_out"}
+
+
+@router.post("/auth/refresh")
+async def auth_refresh(request: Request) -> dict[str, Any]:
+    """Rotate active session token: revoke old jti and return a fresh session token."""
+    settings, repo, _, _ = _deps(request)
+    auth_hdr = request.headers.get("Authorization", "")
+    supplied = auth_hdr[7:].strip() if auth_hdr.lower().startswith("bearer ") else ""
+    if not supplied.startswith("sess."):
+        raise HTTPException(
+            status_code=401, detail="Требуется активный sess.* токен для обновления"
+        )
+    parsed = _parse_session_token(supplied, settings.session_secret)
+    if parsed is None or (parsed[3] and repo.is_session_token_revoked(parsed[3])):
+        raise HTTPException(status_code=401, detail="Сессия недействительна или уже отозвана")
+    username, role, exp, old_jti = parsed
+    if old_jti:
+        repo.revoke_session_token(old_jti, username=username, expires_at=exp)
+    new_token = _sign_session_token(
+        username, role, settings.session_secret, ttl_sec=settings.session_ttl_sec
+    )
+    return {"token": new_token, "username": username, "role": role}
 
 
 @router.get("/auth/me")
@@ -1296,7 +1405,7 @@ async def auth_me(request: Request) -> dict[str, Any]:
     auth_hdr = request.headers.get("Authorization", "")
     supplied = auth_hdr[7:].strip() if auth_hdr.lower().startswith("bearer ") else ""
     if supplied and supplied.startswith("sess."):
-        parsed = _verify_session_token(supplied, settings.session_secret)
+        parsed = _verify_session_token(supplied, settings.session_secret, repo=repo)
         if parsed:
             return {
                 "authenticated": True,
@@ -1351,7 +1460,7 @@ async def execute_ibp_cascade(
 ) -> IBPCascadeResponse:
     """Run an end-to-end holding cascade: Sales -> Fleet, Logistics, HR -> FP&A."""
     _, repo, _, _ = _deps(request)
-    res = run_ibp_cascade(req, repo, workspace_id=_workspace_id(request))
+    res = await asyncio.to_thread(run_ibp_cascade, req, repo, _workspace_id(request))
     repo.record_script_log(
         script_code="IBP_CASCADE",
         script_name=f"Сквозной IBP-каскад ({req.scenario_label}, x{req.sales_demand_multiplier:.2f})",
@@ -1461,7 +1570,7 @@ async def list_saved_hypercubes(request: Request) -> list[dict[str, Any]]:
 async def get_saved_hypercube(cube_id: str, request: Request) -> dict[str, Any]:
     """Load saved hypercube definition and latest solve result."""
     _, repo, _, _ = _deps(request)
-    cube, res = repo.get_hypercube(cube_id)
+    cube, res = repo.get_hypercube(cube_id, workspace_id=_workspace_id(request))
     return {"hypercube": cube, "last_result": res}
 
 
@@ -1470,11 +1579,18 @@ async def solve_hypercube_endpoint(
     cube: HypercubeModel, request: Request
 ) -> HypercubeSolveResponse:
     """Compile N-D multi-period rolling hypercube (resolving cross-cube links) and solve."""
-    _, repo, _, _ = _deps(request)
-    res = compile_and_solve_hypercube_with_links(cube, repo)
+    settings, repo, _, _ = _deps(request)
+    ws = _workspace_id(request)
+    scoped = cube.model_copy(update={"workspace_id": ws})
+    res = await asyncio.to_thread(
+        compile_and_solve_hypercube_with_links,
+        scoped,
+        repo,
+        max_cells=settings.max_hypercube_cells,
+    )
     repo.record_script_log(
         script_code="SOLVE_HYPERCUBE",
-        script_name=f"Гиперкуб N-D ({cube.name})",
+        script_name=f"Гиперкуб N-D ({scoped.name})",
         category="calc",
         status="OK" if res.status in {"OPTIMAL", "FEASIBLE"} else "ERROR",
         duration_sec=res.runtime_sec,
@@ -1487,10 +1603,17 @@ async def solve_hypercube_endpoint(
 @router.post("/hypercubes/export-xlsx")
 async def export_hypercube_xlsx_endpoint(cube: HypercubeModel, request: Request) -> Response:
     """Solve (with cube links) and export N-D Hypercube + Hierarchy Rollups to .xlsx."""
-    _, repo, _, _ = _deps(request)
-    res = compile_and_solve_hypercube_with_links(cube, repo)
-    xlsx_bytes = export_hypercube_xlsx(cube, res)
-    fname = f"hypercube_{cube.id or 'export'}.xlsx"
+    settings, repo, _, _ = _deps(request)
+    ws = _workspace_id(request)
+    scoped = cube.model_copy(update={"workspace_id": ws})
+    res = await asyncio.to_thread(
+        compile_and_solve_hypercube_with_links,
+        scoped,
+        repo,
+        max_cells=settings.max_hypercube_cells,
+    )
+    xlsx_bytes = await asyncio.to_thread(export_hypercube_xlsx, scoped, res)
+    fname = f"hypercube_{scoped.id or 'export'}.xlsx"
     return Response(
         content=xlsx_bytes,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -1505,11 +1628,20 @@ async def save_and_solve_hypercube(
     solve_now: bool = True,
 ) -> dict[str, Any]:
     """Save Hypercube to active workspace and optionally compute HiGHS solution."""
-    _, repo, _, _ = _deps(request)
+    settings, repo, _, _ = _deps(request)
     actor = getattr(request.state, "actor_username", "planner@optiforge.local")
     ws = _workspace_id(request)
     scoped = cube.model_copy(update={"workspace_id": ws})
-    res = compile_and_solve_hypercube_with_links(scoped, repo) if solve_now else None
+    res = (
+        await asyncio.to_thread(
+            compile_and_solve_hypercube_with_links,
+            scoped,
+            repo,
+            max_cells=settings.max_hypercube_cells,
+        )
+        if solve_now
+        else None
+    )
     saved = repo.save_hypercube(scoped, last_result=res, actor=actor)
     if res is not None and saved.id:
         res = res.model_copy(update={"cube_id": saved.id})
@@ -1561,7 +1693,7 @@ async def enqueue_universal_job(req: UniversalAsyncJobRequest, request: Request)
 async def poll_universal_job(job_id: str, request: Request) -> dict[str, Any]:
     """Poll background worker job status and solved payload."""
     _, _, _, job_manager = _deps(request)
-    job = job_manager.get_universal_job(job_id)
+    job = job_manager.get_universal_job(job_id, workspace_id=_workspace_id(request))
     if job is None:
         raise HTTPException(status_code=404, detail=f"Задача '{job_id}' не найдена")
     return job
@@ -1793,7 +1925,7 @@ async def run_pipeline_now_endpoint(pipeline_id: str, request: Request) -> dict[
     settings, repo, policy, _ = _deps(request)
     actor = getattr(request.state, "actor_username", "planner@optiforge.local")
     ws = _workspace_id(request)
-    p = repo.get_sync_pipeline(pipeline_id)
+    p = repo.get_sync_pipeline(pipeline_id, workspace_id=ws)
     out = await execute_sync_pipeline(p, settings, repo, policy, actor=actor)
     await _event_bus(request).broadcast(
         ws,
@@ -1806,6 +1938,40 @@ async def run_pipeline_now_endpoint(pipeline_id: str, request: Request) -> dict[
         },
     )
     return out
+
+
+class PipelineToggleRequest(BaseModel):
+    """Enable or pause a scheduled ERP sync pipeline."""
+
+    enabled: bool
+
+
+@router.post("/integrations/pipelines/{pipeline_id}/toggle")
+async def toggle_pipeline_endpoint(
+    pipeline_id: str,
+    req: PipelineToggleRequest,
+    request: Request,
+) -> dict[str, Any]:
+    """Enable or pause scheduled automatic execution of an ERP pipeline."""
+    _, repo, _, _ = _deps(request)
+    return repo.toggle_sync_pipeline(pipeline_id, req.enabled, workspace_id=_workspace_id(request))
+
+
+@router.get("/integrations/scheduler/status")
+async def get_scheduler_status(request: Request) -> dict[str, Any]:
+    """Inspect background ERP cron scheduler telemetry and active scheduled pipelines."""
+    settings, repo, _, _ = _deps(request)
+    ws = _workspace_id(request)
+    pipes = repo.list_sync_pipelines(workspace_id=ws)
+    scheduled = [p for p in pipes if p.get("enabled", True) and int(p.get("interval_min") or 0) > 0]
+    return {
+        "enabled": settings.scheduler_enabled,
+        "poll_interval_sec": settings.scheduler_poll_sec,
+        "total_runs": getattr(request.app.state, "scheduler_runs_total", 0),
+        "last_run_at": getattr(request.app.state, "scheduler_last_run_at", None),
+        "active_scheduled_pipelines": len(scheduled),
+        "workspace_pipelines": len(pipes),
+    }
 
 
 @router.get("/comments")
@@ -1853,18 +2019,21 @@ async def add_comment_endpoint(req: CommentCreateRequest, request: Request) -> C
 
 @router.post("/system/postgres-sync")
 async def sync_workspace_to_postgres_endpoint(request: Request) -> dict[str, Any]:
-    """Mirror active workspace datasets, universal models & hypercubes into PostgreSQL cluster."""
+    """Mirror active workspace datasets, universal models, auth & hypercubes into PostgreSQL cluster."""
     settings, repo, _, _ = _deps(request)
     if not settings.database_url.startswith("postgres"):
         raise HTTPException(
             status_code=400,
             detail="Задайте OPTIFORGE_DATABASE_URL=postgresql://... для кластерной репликации в PostgreSQL",
         )
+    ws = _workspace_id(request)
+    pg_adapter = getattr(request.app.state, "pg_adapter", None)
+    if pg_adapter is not None:
+        return await pg_adapter.mirror_workspace(repo, workspace_id=ws)
+
     from app.storage.pg_adapter import mirror_workspace_to_postgres
 
-    return await mirror_workspace_to_postgres(
-        settings.database_url, repo, workspace_id=_workspace_id(request)
-    )
+    return await mirror_workspace_to_postgres(settings.database_url, repo, workspace_id=ws)
 
 
 # --- Pillar 5: Data Quality Firewall, Tornado Sensitivity, Executive Board Pack & WebSocket Hub ---
@@ -1874,8 +2043,8 @@ async def sync_workspace_to_postgres_endpoint(request: Request) -> dict[str, Any
 async def dq_audit_endpoint(dataset_id: str, request: Request) -> DataQualityReport:
     """Run pre-solve Data Quality & Anomaly Firewall diagnostics on an APS dataset."""
     _, repo, _, _ = _deps(request)
-    ds = repo.get_dataset(dataset_id)
-    return audit_dataset_quality(ds)
+    ds = repo.get_dataset(dataset_id, workspace_id=_workspace_id(request))
+    return await asyncio.to_thread(audit_dataset_quality, ds)
 
 
 @router.post("/datasets/{dataset_id}/dq-autofix")
@@ -1884,10 +2053,10 @@ async def dq_autofix_endpoint(dataset_id: str, request: Request) -> dict[str, An
     _, repo, _, _ = _deps(request)
     ws = _workspace_id(request)
     actor = getattr(request.state, "actor_username", "planner@optiforge.local")
-    ds = repo.get_dataset(dataset_id)
-    fixed_ds, fixes = autofix_dataset_quality(ds)
+    ds = repo.get_dataset(dataset_id, workspace_id=ws)
+    fixed_ds, fixes = await asyncio.to_thread(autofix_dataset_quality, ds)
     saved = repo.save_dataset(fixed_ds, workspace_id=ws) if fixes else ds
-    report = audit_dataset_quality(saved)
+    report = await asyncio.to_thread(audit_dataset_quality, saved)
     repo.record_script_log(
         script_code="DQ_AUTOFIX",
         script_name=f"Data Quality Auto-Fix ({saved.name})",
@@ -1909,7 +2078,7 @@ async def universal_sensitivity_endpoint(
 ) -> SensitivityResponse:
     """Compute ranked Tornado ±pct parameter sensitivity across constraints & objective weights."""
     _, repo, _, _ = _deps(request)
-    res = analyze_universal_sensitivity(req)
+    res = await asyncio.to_thread(analyze_universal_sensitivity, req)
     repo.record_script_log(
         script_code="TORNADO_SWEEP",
         script_name=f"Торнадо-анализ ({req.model.name}, ±{req.pct_swing:.0f}%)",
@@ -1931,8 +2100,21 @@ async def export_executive_board_pack(
     """Export unified C-level Board Pack report as printable HTML (PDF-ready) or Markdown."""
     _, repo, _, _ = _deps(request)
     ws = _workspace_id(request)
+    store = getattr(request.app.state, "object_store", None)
     if format.lower() in {"md", "markdown"}:
-        md = build_board_pack_markdown(repo, workspace_id=ws)
+        md = await asyncio.to_thread(build_board_pack_markdown, repo, ws)
+        if download and store is not None:
+            key = f"board-packs/{ws}/board_pack_{ws}.md"
+            raw_b = md.encode("utf-8")
+            backend = store.put_bytes(key, raw_b, content_type="text/markdown; charset=utf-8")
+            repo.record_artifact(
+                object_key=key,
+                workspace_id=ws,
+                category="board_pack",
+                content_type="text/markdown; charset=utf-8",
+                size_bytes=len(raw_b),
+                storage_backend=backend,
+            )
         headers = (
             {"Content-Disposition": f'attachment; filename="board_pack_{ws}.md"'}
             if download
@@ -1940,7 +2122,19 @@ async def export_executive_board_pack(
         )
         return PlainTextResponse(md, media_type="text/markdown; charset=utf-8", headers=headers)
 
-    html_doc = build_board_pack_html(repo, workspace_id=ws)
+    html_doc = await asyncio.to_thread(build_board_pack_html, repo, ws)
+    if download and store is not None:
+        key = f"board-packs/{ws}/board_pack_{ws}.html"
+        raw_b = html_doc.encode("utf-8")
+        backend = store.put_bytes(key, raw_b, content_type="text/html; charset=utf-8")
+        repo.record_artifact(
+            object_key=key,
+            workspace_id=ws,
+            category="board_pack",
+            content_type="text/html; charset=utf-8",
+            size_bytes=len(raw_b),
+            storage_backend=backend,
+        )
     headers = (
         {"Content-Disposition": f'attachment; filename="board_pack_{ws}.html"'} if download else {}
     )
@@ -1957,7 +2151,7 @@ async def universal_variance_endpoint(
 ) -> VarianceResponse:
     """Compute Plan-vs-Actual Variance Bridge (Volume / Rate / Mix attribution)."""
     _, repo, _, _ = _deps(request)
-    res = compute_universal_variance(req)
+    res = await asyncio.to_thread(compute_universal_variance, req)
     repo.record_script_log(
         script_code="PLAN_FACT_VARIANCE",
         script_name=f"План-Факт мост ({req.plan_model.name})",
@@ -1977,7 +2171,7 @@ async def hypercube_variance_endpoint(
 ) -> HypercubeVarianceResponse:
     """Compare two Hypercube models across slice x period cells."""
     _, _, _, _ = _deps(request)
-    return compute_hypercube_variance(req)
+    return await asyncio.to_thread(compute_hypercube_variance, req)
 
 
 @router.post("/universal/montecarlo")
@@ -1987,7 +2181,7 @@ async def universal_montecarlo_endpoint(
 ) -> BusinessMonteCarloResponse:
     """Run stochastic Monte Carlo VaR / Earnings-at-Risk stress test on a UniversalModel."""
     _, repo, _, _ = _deps(request)
-    res = run_business_monte_carlo(req)
+    res = await asyncio.to_thread(run_business_monte_carlo, req)
     repo.record_script_log(
         script_code="BIZ_MONTECARLO",
         script_name=f"Монте-Карло VaR ({req.model.name}, N={req.simulations})",
@@ -2011,18 +2205,21 @@ async def manual_gantt_adjust_endpoint(
 ) -> ManualAdjustResponse:
     """Apply planner Drag-and-Drop / Move adjustments and recompute schedule KPIs."""
     _, repo, policy, _ = _deps(request)
+    ws = _workspace_id(request)
     actor = getattr(request.state, "actor_username", "planner@optiforge.local")
-    ds = repo.get_dataset(dataset_id)
+    ds = repo.get_dataset(dataset_id, workspace_id=ws)
     base_res = None
     if req.run_id:
-        base_res = repo.get_run(req.run_id)
+        base_res = repo.get_run(req.run_id, workspace_id=ws)
     else:
-        runs = repo.list_runs(dataset_id, limit=1)
+        runs = repo.list_runs(dataset_id, limit=1, workspace_id=ws)
         if runs:
-            base_res = repo.get_run(runs[0]["run_id"])
+            base_res = repo.get_run(runs[0]["run_id"], workspace_id=ws)
 
-    out = apply_manual_gantt_moves(ds, req, base_result=base_res, policy=policy)
-    repo.save_run(out.result)
+    out = await asyncio.to_thread(
+        apply_manual_gantt_moves, ds, req, base_result=base_res, policy=policy
+    )
+    repo.save_run(out.result, workspace_id=ws)
     repo.record_script_log(
         script_code="MANUAL_GANTT_ADJUST",
         script_name=f"Ручная перестановка в Ганте ({ds.name})",
@@ -2082,17 +2279,20 @@ async def get_control_tower_alerts(request: Request) -> ControlTowerAlertsRespon
 
 @router.get("/system/diagnostics")
 async def system_runtime_diagnostics(request: Request) -> dict[str, Any]:
-    """Run live HiGHS micro-benchmark and report runtime, DB, disk, and WebSocket metrics."""
-    import asyncio
+    """Run live HiGHS micro-benchmark and report runtime, DB, Redis, S3, migrations, and WS metrics."""
     import shutil
     import sys
 
     import scipy
     from scipy.optimize import linprog
 
-    settings, _, _, job_mgr = _deps(request)
+    settings, repo, _, job_mgr = _deps(request)
     t0 = time.monotonic()
-    res = linprog(c=[-3.0, -2.0], A_ub=[[1.0, 1.0]], b_ub=[10.0], bounds=(0, None), method="highs")
+    res = await asyncio.to_thread(
+        lambda: linprog(
+            c=[-3.0, -2.0], A_ub=[[1.0, 1.0]], b_ub=[10.0], bounds=(0, None), method="highs"
+        )
+    )
     bench_ms = round((time.monotonic() - t0) * 1000.0, 3)
 
     db_bytes = (
@@ -2103,17 +2303,43 @@ async def system_runtime_diagnostics(request: Request) -> dict[str, Any]:
     disk = shutil.disk_usage(settings.db_path.parent)
     bus = _event_bus(request)
     ws = _workspace_id(request)
+    store = getattr(request.app.state, "object_store", None)
     return {
         "status": "healthy" if res.success else "degraded",
+        "env_mode": settings.env_mode,
         "python_version": sys.version.split()[0],
         "scipy_version": scipy.__version__,
         "highs_lp_benchmark_ms": bench_ms,
         "sqlite_db_kb": round(db_bytes / 1024.0, 2),
         "pg_status": getattr(request.app.state, "pg_status", {"connected": False}),
+        "redis_status": {
+            "configured": bool(settings.redis_url),
+            "ws_pubsub_connected": bus.redis_connected,
+            "jobs_connected": job_mgr.redis_connected,
+        },
+        "object_store": store.status() if store is not None else {"backend": "disabled"},
+        "schema_migrations": repo.get_schema_migrations(),
         "ws_workspace_peers": bus.presence_count(ws),
+        "ws_total_peers": bus.total_presence_count(),
         "active_aps_jobs": len(job_mgr.jobs),
         "disk_free_gb": round(disk.free / (1024**3), 2),
     }
+
+
+@router.get("/storage/status")
+async def get_object_storage_status(request: Request) -> dict[str, Any]:
+    """Return configured S3/MinIO or Local Object Storage status."""
+    store = getattr(request.app.state, "object_store", None)
+    if store is None:
+        return {"backend": "disabled", "s3_enabled": False}
+    return store.status()
+
+
+@router.get("/storage/artifacts")
+async def list_workspace_artifacts(request: Request, limit: int = 50) -> list[dict[str, Any]]:
+    """List exported XLSX/BoardPack/Model artifacts indexed for active workspace."""
+    _, repo, _, _ = _deps(request)
+    return repo.list_artifacts(workspace_id=_workspace_id(request), limit=max(1, min(limit, 200)))
 
 
 # --- Optimacros-Style UX Dashboard Builder & Process/Action Chains ---
@@ -2145,7 +2371,7 @@ async def save_ux_dashboard_endpoint(req: UxDashboardSpec, request: Request) -> 
 async def delete_ux_dashboard_endpoint(dash_id: str, request: Request) -> dict[str, str]:
     """Delete a custom UX dashboard."""
     _, repo, _, _ = _deps(request)
-    repo.delete_ux_dashboard(dash_id)
+    repo.delete_ux_dashboard(dash_id, workspace_id=_workspace_id(request))
     return {"deleted": dash_id}
 
 
@@ -2177,7 +2403,7 @@ async def run_ux_process_endpoint(process_id: str, request: Request) -> ProcessE
     settings, repo, policy, _ = _deps(request)
     ws = _workspace_id(request)
     actor = getattr(request.state, "actor_username", "planner@optiforge.local")
-    raw = repo.get_process_chain(process_id)
+    raw = repo.get_process_chain(process_id, workspace_id=ws)
     chain = ProcessChainSpec.model_validate(raw)
     rep = await execute_process_chain(chain, settings, repo, policy, workspace_id=ws, actor=actor)
     await _event_bus(request).broadcast(
@@ -2232,7 +2458,7 @@ async def revoke_service_api_key(key_id: str, request: Request) -> dict[str, str
         raise HTTPException(status_code=403, detail="Отзывать API-ключи может только 'director'")
     _, repo, _, _ = _deps(request)
     actor = getattr(request.state, "actor_username", "director")
-    repo.revoke_api_key(key_id, actor=actor)
+    repo.revoke_api_key(key_id, actor=actor, workspace_id=_workspace_id(request))
     return {"revoked": key_id}
 
 
@@ -2246,16 +2472,18 @@ async def sync_aps_to_fpa_endpoint(
     _, repo, _, _ = _deps(request)
     ws = _workspace_id(request)
     actor = getattr(request.state, "actor_username", "planner@optiforge.local")
-    ds = repo.get_dataset(dataset_id)
+    ds = repo.get_dataset(dataset_id, workspace_id=ws)
     run_res = None
     if req and req.run_id:
-        run_res = repo.get_run(req.run_id)
+        run_res = repo.get_run(req.run_id, workspace_id=ws)
     else:
-        runs = repo.list_runs(dataset_id, limit=1)
+        runs = repo.list_runs(dataset_id, limit=1, workspace_id=ws)
         if runs:
-            run_res = repo.get_run(runs[0]["run_id"])
+            run_res = repo.get_run(runs[0]["run_id"], workspace_id=ws)
 
-    out = sync_aps_schedule_to_fpa(ds, run_res, repo, req=req, workspace_id=ws, actor=actor)
+    out = await asyncio.to_thread(
+        sync_aps_schedule_to_fpa, ds, run_res, repo, req=req, workspace_id=ws, actor=actor
+    )
     repo.record_script_log(
         script_code="APS_TO_FPA",
         script_name=f"Передача экономики цеха -> FP&A ({out.cube_name})",
@@ -2283,14 +2511,17 @@ async def sync_aps_to_fpa_endpoint(
 @ws_router.get("/metrics", include_in_schema=False)
 async def prometheus_metrics_endpoint(request: Request) -> PlainTextResponse:
     """Expose Prometheus / OpenMetrics telemetry for Grafana and Kubernetes scraping."""
-    import asyncio
-
     settings = request.app.state.settings
     repo = request.app.state.repo
     job_mgr = request.app.state.job_manager
     bus = _event_bus(request)
+    store = getattr(request.app.state, "object_store", None)
+    pg_st = getattr(request.app.state, "pg_status", {})
 
     http_total = getattr(request.app.state, "http_requests_total", 0)
+    status_counts = getattr(request.app.state, "http_status_counts", {})
+    rate_limited = getattr(request.app.state, "rate_limited_total", 0)
+    sched_runs = getattr(request.app.state, "scheduler_runs_total", 0)
     ds_count = len(repo.list_datasets())
     univ_count = len(repo.list_universal_models())
     hc_count = len(repo.list_hypercubes())
@@ -2303,6 +2534,18 @@ async def prometheus_metrics_endpoint(request: Request) -> PlainTextResponse:
         "# HELP optiforge_http_requests_total Total HTTP requests handled.",
         "# TYPE optiforge_http_requests_total counter",
         f"optiforge_http_requests_total {http_total}",
+        "# HELP optiforge_http_requests_by_status HTTP responses grouped by status class.",
+        "# TYPE optiforge_http_requests_by_status counter",
+        f'optiforge_http_requests_by_status{{class="2xx"}} {status_counts.get("2xx", 0)}',
+        f'optiforge_http_requests_by_status{{class="3xx"}} {status_counts.get("3xx", 0)}',
+        f'optiforge_http_requests_by_status{{class="4xx"}} {status_counts.get("4xx", 0)}',
+        f'optiforge_http_requests_by_status{{class="5xx"}} {status_counts.get("5xx", 0)}',
+        "# HELP optiforge_rate_limited_total Requests rejected with HTTP 429 rate limit.",
+        "# TYPE optiforge_rate_limited_total counter",
+        f"optiforge_rate_limited_total {rate_limited}",
+        "# HELP optiforge_scheduler_runs_total Automated ERP sync scheduler executions.",
+        "# TYPE optiforge_scheduler_runs_total counter",
+        f"optiforge_scheduler_runs_total {sched_runs}",
         "# HELP optiforge_datasets_total Stored APS datasets across workspaces.",
         "# TYPE optiforge_datasets_total gauge",
         f"optiforge_datasets_total {ds_count}",
@@ -2321,6 +2564,18 @@ async def prometheus_metrics_endpoint(request: Request) -> PlainTextResponse:
         "# HELP optiforge_ws_peers_default Connected WebSocket peers in default workspace.",
         "# TYPE optiforge_ws_peers_default gauge",
         f"optiforge_ws_peers_default {bus.presence_count('default')}",
+        "# HELP optiforge_ws_peers_total Total connected WebSocket peers across all workspaces.",
+        "# TYPE optiforge_ws_peers_total gauge",
+        f"optiforge_ws_peers_total {bus.total_presence_count()}",
+        "# HELP optiforge_postgres_connected Whether PostgreSQL cluster pool is connected (1/0).",
+        "# TYPE optiforge_postgres_connected gauge",
+        f"optiforge_postgres_connected {1 if pg_st.get('connected') else 0}",
+        "# HELP optiforge_redis_connected Whether Redis Pub/Sub cluster bus is connected (1/0).",
+        "# TYPE optiforge_redis_connected gauge",
+        f"optiforge_redis_connected {1 if bus.redis_connected else 0}",
+        "# HELP optiforge_s3_enabled Whether S3/MinIO object store is active (1/0).",
+        "# TYPE optiforge_s3_enabled gauge",
+        f"optiforge_s3_enabled {1 if (store is not None and store.backend_name == 's3') else 0}",
     ]
     return PlainTextResponse(
         "\n".join(lines) + "\n", media_type="text/plain; version=0.0.4; charset=utf-8"
@@ -2338,13 +2593,14 @@ async def workspace_realtime_ws(
     clean_ws = "".join(c for c in workspace_id if c.isalnum() or c in ("_", "-"))[:64] or "default"
 
     if settings.api_token or settings.require_auth:
+        repo_inst = getattr(websocket.app.state, "repo", None)
         is_session = bool(
-            token.startswith("sess.") and _verify_session_token(token, settings.session_secret)
+            token.startswith("sess.")
+            and _verify_session_token(token, settings.session_secret, repo=repo_inst)
         )
         is_api_tok = bool(
             settings.api_token and token and hmac.compare_digest(token, settings.api_token)
         )
-        repo_inst = getattr(websocket.app.state, "repo", None)
         is_svc_key = bool(
             token.startswith("ofk_")
             and repo_inst is not None

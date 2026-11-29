@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import itertools
+import math
 import re
 from typing import Literal
 
@@ -203,7 +204,9 @@ def _infer_period_parents(periods: list[str], explicit: dict[str, str]) -> dict[
     return out
 
 
-def compile_and_solve_hypercube(cube: HypercubeModel) -> HypercubeSolveResponse:
+def compile_and_solve_hypercube(
+    cube: HypercubeModel, *, max_cells: int = 50000
+) -> HypercubeSolveResponse:
     """Compile an N-dimensional rolling-horizon cube into sparse HiGHS LP/MILP and solve."""
     if not cube.periods:
         raise DatasetValidationError("Гиперкуб должен содержать хотя бы 1 период планирования")
@@ -221,15 +224,21 @@ def compile_and_solve_hypercube(cube: HypercubeModel) -> HypercubeSolveResponse:
                 dim_lists.append(sub_members)
             else:
                 dim_lists.append(d.members)
+        est_slices = math.prod(len(dl) for dl in dim_lists)
+        est_cells = est_slices * len(cube.periods) * max(1, len(cube.measures))
+        if est_cells > max_cells:
+            raise DatasetValidationError(
+                f"Размерность гиперкуба ({est_cells} ячеек) превышает лимит инстанса ({max_cells})"
+            )
         slice_tuples = list(itertools.product(*dim_lists))
         slices = ["|".join(tup) for tup in slice_tuples]
     else:
         slices = ["Итого"]
 
     n_vars_est = len(slices) * len(cube.periods) * len(cube.measures)
-    if n_vars_est > 8000:
+    if n_vars_est > max_cells:
         raise DatasetValidationError(
-            f"Размерность гиперкуба ({n_vars_est} ячеек) превышает лимит инстанса (8000)"
+            f"Размерность гиперкуба ({n_vars_est} ячеек) превышает лимит инстанса ({max_cells})"
         )
 
     measure_by_id = {m.id: m for m in cube.measures}
@@ -637,23 +646,25 @@ def compile_and_solve_hypercube(cube: HypercubeModel) -> HypercubeSolveResponse:
 
 
 def compile_and_solve_hypercube_with_links(
-    cube: HypercubeModel, repo: object
+    cube: HypercubeModel, repo: object, *, max_cells: int = 50000
 ) -> HypercubeSolveResponse:
     """Resolve cross-cube links from persisted source cubes before solving."""
     if not cube.cube_links:
-        return compile_and_solve_hypercube(cube)
+        return compile_and_solve_hypercube(cube, max_cells=max_cells)
 
     working = cube.model_copy(deep=True)
     applied_notes: list[str] = []
     for lnk in working.cube_links:
         try:
-            src_cube, src_res = repo.get_hypercube(lnk.source_cube_id)  # type: ignore[attr-defined]
+            src_cube, src_res = repo.get_hypercube(
+                lnk.source_cube_id, workspace_id=cube.workspace_id
+            )  # type: ignore[attr-defined]
         except Exception as exc:
             raise DatasetValidationError(
                 f"Межкубовая ссылка: исходный куб '{lnk.source_cube_id}' не найден"
             ) from exc
         if src_res is None:
-            src_res = compile_and_solve_hypercube(src_cube)
+            src_res = compile_and_solve_hypercube(src_cube, max_cells=max_cells)
 
         if lnk.aggregation == "per_slice_period":
             matched = 0
@@ -678,7 +689,7 @@ def compile_and_solve_hypercube_with_links(
                 f"{src_cube.name}.{lnk.source_measure_id} (Σ/пер) -> {lnk.target_prefix}:{lnk.target_measure_id}"
             )
 
-    res = compile_and_solve_hypercube(working)
+    res = compile_and_solve_hypercube(working, max_cells=max_cells)
     return res.model_copy(update={"applied_cube_links": applied_notes})
 
 
