@@ -1468,7 +1468,7 @@ async def execute_ibp_cascade(
         status="OK" if res.is_all_feasible else "ERROR",
         duration_sec=res.total_runtime_sec,
         rows_processed=len(res.steps),
-        summary=f"EBITDA контура: {res.consolidated_ebitda_est:,.2f} млн ₽ | Согласован={res.is_all_feasible}",
+        summary=f"EBITDA контура: {res.consolidated_ebitda_est:,.2f} млн ₽ | Согласован={'Да' if res.is_all_feasible else 'Нет'}",
         errors=(
             [{"source_name": "IBPCascade", "message": res.executive_verdict}]
             if not res.is_all_feasible

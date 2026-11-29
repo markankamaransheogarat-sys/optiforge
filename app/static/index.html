@@ -464,6 +464,11 @@
               </table>
             </div>
           </div>
+          <div
+            id="cockpit-wf-inbox"
+            class="hidden"
+            style="margin-top: 8px"
+          ></div>
         </div>
 
         <div class="card">
@@ -2202,6 +2207,47 @@
             </div>
           </div>
 
+          <div
+            style="
+              display: grid;
+              grid-template-columns: 120px 150px 1fr 220px;
+              gap: 8px;
+              margin-bottom: 12px;
+            "
+          >
+            <div class="ctrl-grp">
+              <label for="hc-base-currency">Базовая валюта</label>
+              <input
+                id="hc-base-currency"
+                class="ctrl-input small mono"
+                value="RUB"
+                placeholder="RUB"
+              />
+            </div>
+            <div class="ctrl-grp">
+              <label for="hc-currency-dim">Измерение валют (ID)</label>
+              <input
+                id="hc-currency-dim"
+                class="ctrl-input small mono"
+                placeholder="напр. CUR"
+              />
+            </div>
+            <div class="ctrl-grp">
+              <label for="hc-fx-rates">Курсы валют FX (JSON)</label>
+              <input
+                id="hc-fx-rates"
+                class="ctrl-input small mono"
+                placeholder='{"USD":{"M1":90,"M2":95}}'
+              />
+            </div>
+            <div class="ctrl-grp">
+              <label for="hc-active-subset-sel">Активное подмножество</label>
+              <select id="hc-active-subset-sel" class="ctrl-select small">
+                <option value="">Все элементы измерений</option>
+              </select>
+            </div>
+          </div>
+
           <div class="two-col" style="margin-bottom: 12px">
             <div>
               <div
@@ -2390,7 +2436,17 @@
                 class="muted mono"
                 style="font-size: 12px"
               ></span>
-              <div style="margin-left: auto; display: flex; gap: 6px">
+              <div
+                style="
+                  margin-left: auto;
+                  display: flex;
+                  gap: 6px;
+                  flex-wrap: wrap;
+                "
+              >
+                <button id="btn-hc-variance" class="btn btn-outline small">
+                  📊 План–Факт кубов
+                </button>
                 <button id="btn-hc-export-csv" class="btn btn-outline small">
                   📥 CSV
                 </button>
@@ -2399,6 +2455,29 @@
                 </button>
               </div>
             </div>
+
+            <div
+              id="hc-fx-totals-wrap"
+              class="hidden"
+              style="
+                margin-bottom: 10px;
+                border: 1px solid #bae6fd;
+                background: #f0f9ff;
+                border-radius: 6px;
+                padding: 8px 10px;
+              "
+            ></div>
+            <div
+              id="hc-variance-wrap"
+              class="hidden"
+              style="
+                margin-bottom: 10px;
+                border: 1px solid var(--border);
+                background: #f8fafc;
+                border-radius: 6px;
+                padding: 8px 10px;
+              "
+            ></div>
 
             <div
               id="hc-infeasible-box"
@@ -2507,9 +2586,21 @@
                     "
                   >
                     <select
+                      id="hc-pivot-mode"
+                      class="ctrl-select small"
+                      title="Ориентация осей таблицы (Поворот)"
+                    >
+                      <option value="standard" selected>
+                        Вид: Срезы × Период
+                      </option>
+                      <option value="period_cols">
+                        Вид: Матрица по периодам
+                      </option>
+                    </select>
+                    <select
                       id="hc-slice-filter"
                       class="ctrl-select small mono"
-                      title="Фильтр контекста по срезу (Slice Context)"
+                      title="Фильтр контекста по срезу"
                     >
                       <option value="ALL">Все срезы</option>
                     </select>
@@ -2530,6 +2621,22 @@
                       Сброс правок
                     </button>
                   </div>
+                </div>
+                <div
+                  id="hc-formula-bar"
+                  class="mono"
+                  style="
+                    font-size: 11.5px;
+                    padding: 5px 8px;
+                    margin-bottom: 6px;
+                    background: #f8fafc;
+                    border: 1px solid var(--border);
+                    border-radius: 4px;
+                    color: #334155;
+                  "
+                >
+                  fx: Выберите ячейку таблицы для просмотра формулы или режима
+                  доступа
                 </div>
                 <div class="table-wrap" style="max-height: 240px">
                   <table class="grid-table">
@@ -2603,6 +2710,9 @@
                 </button>
                 <button id="btn-ux-save-dash" class="btn btn-charcoal small">
                   💾 Сохранить UX
+                </button>
+                <button id="btn-ux-del-dash" class="btn btn-outline small">
+                  🗑 Удалить
                 </button>
               </div>
             </div>
@@ -3246,9 +3356,22 @@ SELECT id, sku, family, base_duration_min, due_min, priority_weight, allowed_mac
           </div>
         </div>
         <div style="border-top: 1px solid var(--border); padding-top: 8px">
-          <strong style="font-size: 12px"
-            >Сохранённые регламентные пайплайны (Auto-Sync + Write-Back)</strong
+          <div
+            style="
+              display: flex;
+              justify-content: space-between;
+              align-items: center;
+              gap: 8px;
+              flex-wrap: wrap;
+            "
           >
+            <strong style="font-size: 12px"
+              >Сохранённые регламентные пайплайны (Авто-синк + Возврат)</strong
+            >
+            <span id="erp-scheduler-badge" class="tag tag-neutral mono"
+              >Планировщик: —</span
+            >
+          </div>
           <div class="table-wrap" style="max-height: 140px; margin-top: 4px">
             <table class="grid-table">
               <thead>
@@ -3280,9 +3403,14 @@ SELECT id, sku, family, base_duration_min, due_min, priority_weight, allowed_mac
               готовая схема миграции в PostgreSQL.
             </p>
           </div>
-          <button id="btn-close-saas" class="btn btn-outline small">
-            ✕ Закрыть
-          </button>
+          <div style="display: flex; gap: 6px; align-items: center">
+            <button id="btn-pg-sync-now" class="btn btn-primary small">
+              🔄 Реплицировать в PostgreSQL
+            </button>
+            <button id="btn-close-saas" class="btn btn-outline small">
+              ✕ Закрыть
+            </button>
+          </div>
         </div>
         <pre
           id="saas-arch-info"
@@ -3294,9 +3422,28 @@ SELECT id, sku, family, base_duration_min, due_min, priority_weight, allowed_mac
             border-radius: 6px;
             font-size: 11.5px;
             overflow: auto;
-            max-height: 360px;
+            max-height: 280px;
           "
         ></pre>
+        <div style="margin-top: 10px">
+          <strong style="font-size: 12px"
+            >📦 Архив отчётов и артефактов (S3 / ObjectStore)</strong
+          >
+          <div class="table-wrap" style="max-height: 140px; margin-top: 4px">
+            <table class="grid-table">
+              <thead>
+                <tr>
+                  <th>Ключ объекта</th>
+                  <th>Категория</th>
+                  <th>Размер</th>
+                  <th>Хранилище</th>
+                  <th>Создан</th>
+                </tr>
+              </thead>
+              <tbody id="saas-artifacts-tbody"></tbody>
+            </table>
+          </div>
+        </div>
       </div>
     </div>
 

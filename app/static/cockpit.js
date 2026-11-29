@@ -32,6 +32,7 @@
   const STEP_TYPE_RU = {
     run_dq_audit: "Аудит качества данных",
     run_ibp_cascade: "IBP-каскад холдинга",
+    solve_hypercube: "Расчёт гиперкуба HiGHS",
     solve_active_hypercube: "Расчёт гиперкуба HiGHS",
     run_erp_pipeline: "Синхронизация и возврат в ERP",
     sync_aps_to_fpa: "Передача экономики цеха (APS) → FP&A",
@@ -575,6 +576,12 @@
         hypercube: "Гиперкуб",
         api_key: "API-ключ",
       };
+      const translateWfTags = (txt) =>
+        String(txt || "")
+          .replaceAll("[DRAFT]", "[ЧЕРНОВИК]")
+          .replaceAll("[IN_REVIEW]", "[НА СОГЛАСОВАНИИ]")
+          .replaceAll("[APPROVED]", "[УТВЕРЖДЕНО]")
+          .replaceAll("[LOCKED]", "[ЗАБЛОКИРОВАНО]");
       tbody.innerHTML = rows
         .map(
           (r) => `
@@ -583,7 +590,7 @@
             <td><strong>${esc(r.actor)}</strong></td>
             <td><span class="tag">${esc(ACTION_RU[r.action] || r.action)}</span></td>
             <td>${esc(ENTITY_RU[r.entity_type] || r.entity_type)} <span class="mono muted">(${esc(r.field || r.entity_id)})</span></td>
-            <td class="mono">${esc(r.old_value)} → <strong>${esc(r.new_value)}</strong></td>
+            <td class="mono">${esc(translateWfTags(r.old_value))} → <strong>${esc(translateWfTags(r.new_value))}</strong></td>
           </tr>
         `,
         )
@@ -828,9 +835,14 @@
       }
     });
     byId("btn-auth-logout")?.addEventListener("click", async () => {
+      try {
+        await apiFetch("/api/auth/logout", { method: "POST" });
+      } catch {
+        /* ignore */
+      }
       localStorage.removeItem("optiforge_api_token");
       await refreshAuthStatus();
-      toast("Сессия закрыта");
+      toast("Сессия закрыта и токен отозван");
     });
     byId("btn-auth-save-token")?.addEventListener("click", async () => {
       const tok = byId("auth-raw-token").value.trim();
@@ -897,23 +909,68 @@
 
     byId("btn-saas-arch")?.addEventListener("click", async () => {
       try {
-        const [info, diag] = await Promise.all([
+        const [info, diag, arts] = await Promise.all([
           apiFetch("/api/system/architecture"),
           apiFetch("/api/system/diagnostics"),
+          apiFetch("/api/storage/artifacts").catch(() => []),
         ]);
         const pre = byId("saas-arch-info");
         if (pre) {
+          const redisInfo = diag.redis_status?.configured
+            ? diag.redis_status.ws_pubsub_connected
+              ? "ПОДКЛЮЧЁН (Pub/Sub + Задачи)"
+              : "Настроен (офлайн, локальный режим)"
+            : "Не задан (локальная память)";
+          const s3Info = diag.object_store?.s3_enabled
+            ? `S3 (${diag.object_store.bucket})`
+            : `Локальный диск (${diag.object_store?.artifact_count ?? 0} файлов)`;
+          const migs = (diag.schema_migrations || [])
+            .map((m) => m.version)
+            .join(", ");
           pre.textContent =
             `Статус системы:   ${diag.status === "healthy" ? "Исправно" : diag.status} (HiGHS LP тест: ${diag.highs_lp_benchmark_ms} мс)\n` +
             `Стек среды:       Python ${diag.python_version} • SciPy ${diag.scipy_version}\n` +
             `Хранилище БД:     ${info.storage_active} (SQLite БД: ${diag.sqlite_db_kb} КБ | Свободно на диске: ${diag.disk_free_gb} ГБ)\n` +
             `PostgreSQL DSN:   ${info.database_url_configured ? "НАСТРОЕНО" : "Не задано (используется SQLite WAL)"}\n` +
+            `Redis Pub/Sub:    ${redisInfo}\n` +
+            `ObjectStore:      ${s3Info}\n` +
+            `Миграции БД:      [${migs || "—"}]\n` +
             `SSO-авторизация:  ${info.sso_enabled ? info.sso_header : "Выкл. (Bearer / Сессии RBAC)"}\n` +
             `Контуры (Tenants): ${info.workspaces_count} • Активных WS-подключений: ${diag.ws_workspace_peers}\n` +
             `Пул воркеров:     макс. ${info.max_workers} потоков/процессов • Активных задач APS: ${diag.active_aps_jobs}\n\n` +
             `--- PostgreSQL SaaS DDL миграций ---\n${info.postgres_ddl}`;
         }
+        const aTb = byId("saas-artifacts-tbody");
+        if (aTb) {
+          aTb.innerHTML = (arts || []).length
+            ? arts
+                .map(
+                  (a) => `
+                  <tr>
+                    <td class="mono">${esc(a.object_key)}</td>
+                    <td>${esc(a.category)}</td>
+                    <td class="mono">${Math.round((a.size_bytes || 0) / 1024)} КБ</td>
+                    <td class="mono">${esc(a.storage_backend)}</td>
+                    <td class="mono">${esc((a.created_at || "").replace("T", " ").slice(0, 19))}</td>
+                  </tr>
+                `,
+                )
+                .join("")
+            : '<tr><td colspan="5" class="muted">Сохранённых артефактов (XLSX / Board Pack) пока нет</td></tr>';
+        }
         byId("saas-modal")?.classList.remove("hidden");
+      } catch (err) {
+        toast(err.message, "err");
+      }
+    });
+    byId("btn-pg-sync-now")?.addEventListener("click", async () => {
+      try {
+        const res = await apiFetch("/api/system/postgres-sync", {
+          method: "POST",
+        });
+        toast(
+          `Репликация в PostgreSQL завершена: кубов=${res.hypercubes ?? 0}, моделей=${res.universal_models ?? 0}`,
+        );
       } catch (err) {
         toast(err.message, "err");
       }
@@ -1021,6 +1078,7 @@
       renderHypercubeEditor();
     });
     byId("btn-hc-export-csv")?.addEventListener("click", exportHypercubeCsv);
+    byId("btn-hc-variance")?.addEventListener("click", runHypercubeVariance);
     byId("btn-hc-export-xlsx")?.addEventListener("click", exportHypercubeXlsx);
     byId("btn-hc-add-link")?.addEventListener("click", () => {
       if (!activeCube) return;
@@ -1365,6 +1423,28 @@
       .map((s) => s.trim())
       .filter(Boolean);
     if (pArr.length) activeCube.periods = pArr;
+
+    const baseCur = byId("hc-base-currency")?.value.trim().toUpperCase();
+    if (baseCur) activeCube.base_currency = baseCur;
+    const curDim = byId("hc-currency-dim")?.value.trim();
+    activeCube.currency_dimension_id = curDim || null;
+    const fxRaw = byId("hc-fx-rates")?.value.trim();
+    if (fxRaw) {
+      try {
+        activeCube.fx_rates = JSON.parse(fxRaw);
+      } catch {
+        toast("Некорректный JSON в курсах валют FX", "err");
+      }
+    } else {
+      activeCube.fx_rates = {};
+    }
+    const subVal = byId("hc-active-subset-sel")?.value || "";
+    if (subVal && subVal.includes(":")) {
+      const [dimId, subName] = subVal.split(":", 2);
+      activeCube.active_subsets = { [dimId]: subName };
+    } else {
+      activeCube.active_subsets = {};
+    }
   }
 
   function renderHypercubeEditor() {
@@ -1373,6 +1453,34 @@
     if (byId("hc-sense")) byId("hc-sense").value = activeCube.sense;
     if (byId("hc-periods"))
       byId("hc-periods").value = (activeCube.periods || []).join(", ");
+    if (byId("hc-base-currency"))
+      byId("hc-base-currency").value = activeCube.base_currency || "RUB";
+    if (byId("hc-currency-dim"))
+      byId("hc-currency-dim").value = activeCube.currency_dimension_id || "";
+    if (byId("hc-fx-rates"))
+      byId("hc-fx-rates").value =
+        activeCube.fx_rates && Object.keys(activeCube.fx_rates).length
+          ? JSON.stringify(activeCube.fx_rates)
+          : "";
+    const subSel = byId("hc-active-subset-sel");
+    if (subSel) {
+      const opts = ['<option value="">Все элементы измерений</option>'];
+      for (const d of activeCube.dimensions || []) {
+        for (const sName of Object.keys(d.subsets || {})) {
+          const val = `${d.id}:${sName}`;
+          const isSel =
+            activeCube.active_subsets &&
+            activeCube.active_subsets[d.id] === sName
+              ? "selected"
+              : "";
+          opts.push(
+            `<option value="${esc(val)}" ${isSel}>${esc(d.name)}: ${esc(sName)}</option>`,
+          );
+        }
+      }
+      subSel.innerHTML = opts.join("");
+      subSel.onchange = () => syncCubeHeaderFromDom();
+    }
 
     const dimsTb = byId("hc-dims-tbody");
     if (dimsTb) {
@@ -1844,6 +1952,31 @@
     byId("hc-res-meta").textContent =
       `${res.solver_engine} • ${res.total_variables} перем. × ${res.total_constraints} огранич. • ${Math.round((res.runtime_sec || 0) * 1000)} мс${linkInfo}`;
 
+    const fxWrap = byId("hc-fx-totals-wrap");
+    if (fxWrap) {
+      if (res.fx_converted_totals && res.fx_converted_totals.length) {
+        fxWrap.classList.remove("hidden");
+        const mList = activeCube?.measures || [];
+        fxWrap.innerHTML = `
+          <div style="font-size:12px;margin-bottom:4px;"><strong>💱 Итоги в базовой валюте (${esc(res.base_currency || "RUB")})</strong></div>
+          <div class="table-wrap" style="max-height:130px;">
+            <table class="grid-table">
+              <thead><tr><th>Период</th>${mList.map((m) => `<th>${esc(m.name || m.id)}</th>`).join("")}</tr></thead>
+              <tbody>${res.fx_converted_totals
+                .map(
+                  (row) =>
+                    `<tr><td class="mono"><strong>${esc(row.period)}</strong></td>${mList.map((m) => `<td class="mono">${fmtCost(row[m.id])}</td>`).join("")}</tr>`,
+                )
+                .join("")}</tbody>
+            </table>
+          </div>
+        `;
+      } else {
+        fxWrap.classList.add("hidden");
+        fxWrap.innerHTML = "";
+      }
+    }
+
     const measures = activeCube?.measures || [];
     const mHdrHtml = measures
       .map((m) => `<th title="${esc(m.id)}">${esc(m.name || m.id)}</th>`)
@@ -1922,6 +2055,7 @@
     if (ch && cb) {
       renderUxDashboardCanvas();
       const mIds = measures.map((m) => m.id);
+      const mById = Object.fromEntries(measures.map((m) => [m.id, m]));
       const editableSet = new Set(
         measures
           .filter((m) => m.kind === "decision" || m.kind === "parameter")
@@ -1930,41 +2064,114 @@
       const ov = activeCube?.cell_overrides || {};
       const dca = res.dca_matrix || {};
       const activeFilter = byId("hc-slice-filter")?.value || "ALL";
+      const pivotMode = byId("hc-pivot-mode")?.value || "standard";
+      const pivotSel = byId("hc-pivot-mode");
+      if (pivotSel) {
+        pivotSel.onchange = () =>
+          lastHypercubeResult && renderHypercubeResults(lastHypercubeResult);
+      }
+
+      const showFormulaBar = (mid, sliceKey, period, rawVal, dcaMode) => {
+        const fb = byId("hc-formula-bar");
+        if (!fb) return;
+        const mSpec = mById[mid] || {};
+        const nameLbl = mSpec.name || mid;
+        if (mSpec.kind === "formula") {
+          fb.textContent = `fx ${nameLbl}[${sliceKey} • ${period}] = ${mSpec.formula_expr || "0"}  →  ${fmtCost(rawVal)} (формула)`;
+        } else if (mSpec.kind === "rolling_stock") {
+          fb.textContent = `fx ${nameLbl}[${sliceKey} • ${period}] = Остаток[t-1] + ${mSpec.inflow_measure || "0"} - ${mSpec.outflow_measure || "0"}  →  ${fmtCost(rawVal)}`;
+        } else if (dcaMode !== "WRITE") {
+          fb.textContent = `fx ${nameLbl}[${sliceKey} • ${period}] = ${fmtCost(rawVal)}  (🔒 Закрыто правилом доступа)`;
+        } else {
+          fb.textContent = `fx ${nameLbl}[${sliceKey} • ${period}] = ${fmtCost(rawVal)}  (${mSpec.kind === "parameter" ? "Ввод параметра" : "Переменная решения"})`;
+        }
+      };
+
       const filteredCells = (res.cells || []).filter(
         (c) => activeFilter === "ALL" || c.slice_key === activeFilter,
       );
-      ch.innerHTML = `<tr><th>Срез (измерение)</th><th>Период</th>${mHdrHtml}</tr>`;
-      cb.innerHTML = filteredCells
-        .map(
-          (cell, rIdx) => `
-          <tr>
-            <td><strong>${esc(cell.slice_key)}</strong></td>
-            <td class="mono">${esc(cell.period)}</td>
-            ${mIds
-              .map((id, cIdx) => {
-                const rawVal = cell.values[id] ?? 0;
-                const dcaMode =
-                  dca[`${id}|${cell.slice_key}|${cell.period}`] || "WRITE";
-                if (!editableSet.has(id)) {
-                  return `<td class="mono">${fmtCost(rawVal)}</td>`;
-                }
-                if (dcaMode !== "WRITE") {
-                  return `<td class="mono muted" title="Закрыто правилом DCA (Read-Only)">🔒 ${fmtCost(rawVal)}</td>`;
-                }
-                const hasOv = ["VAL", "UB", "LB"].some(
-                  (pfx) =>
-                    `${pfx}|${id}|${cell.slice_key}|${cell.period}` in ov,
-                );
-                const style = hasOv
-                  ? "background:#eff6ff;border-color:#2563eb;font-weight:600;"
-                  : "";
-                return `<td><input class="cell-edit mono hc-cell-input" type="number" step="any" style="${style}min-width:74px" data-r="${rIdx}" data-c="${cIdx}" data-measure="${esc(id)}" data-slice="${esc(cell.slice_key)}" data-period="${esc(cell.period)}" value="${Number(rawVal).toFixed(2).replace(/\.00$/, "")}" /></td>`;
+
+      const renderCellHtml = (id, sliceKey, period, rawVal, rIdx, cIdx) => {
+        const dcaMode = dca[`${id}|${sliceKey}|${period}`] || "WRITE";
+        if (!editableSet.has(id)) {
+          return `<td class="mono hc-ro-cell" data-measure="${esc(id)}" data-slice="${esc(sliceKey)}" data-period="${esc(period)}" data-val="${rawVal}" style="cursor:pointer;" title="Нажмите для просмотра формулы">${fmtCost(rawVal)}</td>`;
+        }
+        if (dcaMode !== "WRITE") {
+          return `<td class="mono muted hc-ro-cell" data-measure="${esc(id)}" data-slice="${esc(sliceKey)}" data-period="${esc(period)}" data-val="${rawVal}" data-dca="${dcaMode}" style="cursor:pointer;" title="Закрыто правилом доступа (только чтение)">🔒 ${fmtCost(rawVal)}</td>`;
+        }
+        const hasOv = ["VAL", "UB", "LB"].some(
+          (pfx) => `${pfx}|${id}|${sliceKey}|${period}` in ov,
+        );
+        const style = hasOv
+          ? "background:#eff6ff;border-color:#2563eb;font-weight:600;"
+          : "";
+        return `<td><input class="cell-edit mono hc-cell-input" type="number" step="any" style="${style}min-width:74px" data-r="${rIdx}" data-c="${cIdx}" data-measure="${esc(id)}" data-slice="${esc(sliceKey)}" data-period="${esc(period)}" value="${Number(rawVal).toFixed(2).replace(/\.00$/, "")}" /></td>`;
+      };
+
+      if (pivotMode === "period_cols") {
+        const periods = res.periods || [];
+        const sliceList =
+          activeFilter === "ALL" ? res.slices || [] : [activeFilter];
+        const cellMap = {};
+        for (const c of filteredCells) {
+          cellMap[`${c.slice_key}|||${c.period}`] = c;
+        }
+        ch.innerHTML = `<tr><th>Срез (измерение)</th><th>Показатель</th>${periods.map((p) => `<th class="mono">${esc(p)}</th>`).join("")}</tr>`;
+        let rIdx = 0;
+        const rowsHtml = [];
+        for (const sk of sliceList) {
+          for (const m of measures) {
+            const tds = periods
+              .map((per, cIdx) => {
+                const cObj = cellMap[`${sk}|||${per}`];
+                const rawVal = cObj?.values?.[m.id] ?? 0;
+                return renderCellHtml(m.id, sk, per, rawVal, rIdx, cIdx);
               })
-              .join("")}
-          </tr>
-        `,
-        )
-        .join("");
+              .join("");
+            rowsHtml.push(
+              `<tr><td><strong>${esc(sk)}</strong></td><td>${esc(m.name || m.id)}</td>${tds}</tr>`,
+            );
+            rIdx += 1;
+          }
+        }
+        cb.innerHTML = rowsHtml.join("");
+      } else {
+        ch.innerHTML = `<tr><th>Срез (измерение)</th><th>Период</th>${mHdrHtml}</tr>`;
+        cb.innerHTML = filteredCells
+          .map(
+            (cell, rIdx) => `
+            <tr>
+              <td><strong>${esc(cell.slice_key)}</strong></td>
+              <td class="mono">${esc(cell.period)}</td>
+              ${mIds
+                .map((id, cIdx) =>
+                  renderCellHtml(
+                    id,
+                    cell.slice_key,
+                    cell.period,
+                    cell.values[id] ?? 0,
+                    rIdx,
+                    cIdx,
+                  ),
+                )
+                .join("")}
+            </tr>
+          `,
+          )
+          .join("");
+      }
+
+      cb.querySelectorAll(".hc-ro-cell").forEach((td) => {
+        td.addEventListener("click", () => {
+          showFormulaBar(
+            td.dataset.measure,
+            td.dataset.slice,
+            td.dataset.period,
+            Number(td.dataset.val || 0),
+            td.dataset.dca || "READ",
+          );
+        });
+      });
 
       const applyCellEdit = (inp, rawStr) => {
         if (!activeCube) return;
@@ -1981,6 +2188,15 @@
       };
 
       cb.querySelectorAll(".hc-cell-input").forEach((inp) => {
+        inp.addEventListener("focus", () => {
+          showFormulaBar(
+            inp.dataset.measure,
+            inp.dataset.slice,
+            inp.dataset.period,
+            Number(inp.value || 0),
+            "WRITE",
+          );
+        });
         inp.addEventListener("change", () => {
           applyCellEdit(inp, inp.value);
           toast(
@@ -2048,11 +2264,67 @@
           body: JSON.stringify(activeCube),
         });
         toast(
-          `Гиперкуб решён: ${res.status} • ${res.total_variables} переменных`,
+          `Гиперкуб решён: ${ruStatus(res.status)} • ${res.total_variables} переменных`,
         );
       }
       renderHypercubeResults(res);
       await loadCubeComments();
+    } catch (err) {
+      toast(err.message, "err");
+    }
+  }
+
+  async function runHypercubeVariance() {
+    if (!activeCube) return;
+    syncCubeHeaderFromDom();
+    const wrap = byId("hc-variance-wrap");
+    if (!wrap) return;
+    // Build a realistic fact/stress comparison cube (-8% upper bounds)
+    const actualCube = JSON.parse(JSON.stringify(activeCube));
+    actualCube.name = `${activeCube.name} (Стресс -8%)`;
+    actualCube.measures = (actualCube.measures || []).map((m) =>
+      m.kind === "decision"
+        ? { ...m, upper_bound: Number((m.upper_bound * 0.92).toFixed(2)) }
+        : m,
+    );
+    try {
+      const res = await apiFetch("/api/hypercubes/variance", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          plan_cube: activeCube,
+          actual_cube: actualCube,
+        }),
+      });
+      wrap.classList.remove("hidden");
+      const rows = (res.cells || [])
+        .slice(0, 10)
+        .map(
+          (c) => `
+          <tr>
+            <td><strong>${esc(c.slice_key)}</strong></td>
+            <td class="mono">${esc(c.period)}</td>
+            <td class="mono">${esc(c.measure_id)}</td>
+            <td class="mono">${fmtCost(c.plan_value)}</td>
+            <td class="mono">${fmtCost(c.actual_value)}</td>
+            <td class="mono"><span class="tag ${c.delta >= 0 ? "tag-ok" : "tag-err"}">${c.delta >= 0 ? "+" : ""}${fmtCost(c.delta)}</span></td>
+          </tr>
+        `,
+        )
+        .join("");
+      wrap.innerHTML = `
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;flex-wrap:wrap;gap:6px;">
+          <strong style="font-size:12px;">📊 План–Факт мост гиперкуба (Цель План=${fmtCost(res.plan_objective)} vs Стресс=${fmtCost(res.actual_objective)})</strong>
+          <span class="tag ${res.objective_delta >= 0 ? "tag-ok" : "tag-err"} mono">Δ Цели: ${res.objective_delta >= 0 ? "+" : ""}${fmtCost(res.objective_delta)}</span>
+        </div>
+        <div class="table-wrap" style="max-height:160px;">
+          <table class="grid-table">
+            <thead><tr><th>Срез</th><th>Период</th><th>Показатель</th><th>План</th><th>Стресс</th><th>Отклонение Δ</th></tr></thead>
+            <tbody>${rows}</tbody>
+          </table>
+        </div>
+      `;
+      toast("План–Факт сравнение гиперкубов построено");
     } catch (err) {
       toast(err.message, "err");
     }
@@ -2294,7 +2566,14 @@
     const tbody = byId("erp-pipelines-tbody");
     if (!tbody) return;
     try {
-      const pipes = await apiFetch("/api/integrations/pipelines");
+      const [pipes, sched] = await Promise.all([
+        apiFetch("/api/integrations/pipelines"),
+        apiFetch("/api/integrations/scheduler/status").catch(() => null),
+      ]);
+      const sBadge = byId("erp-scheduler-badge");
+      if (sBadge && sched) {
+        sBadge.textContent = `Планировщик: ${sched.enabled ? "ВКЛ" : "ПАУЗА"} • активных: ${sched.active_scheduled_pipelines}`;
+      }
       if (!pipes.length) {
         tbody.innerHTML =
           '<tr><td colspan="4" class="muted">Пайплайны пока не настроены</td></tr>';
@@ -2305,13 +2584,39 @@
           (p) => `
           <tr>
             <td><strong>${esc(p.name)}</strong></td>
-            <td class="mono">${esc(p.source_type)} / ${p.interval_min || 0}м</td>
+            <td class="mono">${esc(p.source_type)} / ${p.interval_min || 0}м ${p.enabled === false ? '<span class="tag tag-neutral">ПАУЗА</span>' : ""}</td>
             <td class="mono"><span class="tag ${p.last_status === "OK" ? "tag-ok" : "tag-neutral"}">${esc(ruStatus(p.last_status || "IDLE"))}</span> ${esc((p.last_summary || "").slice(0, 48))}</td>
-            <td><button class="btn btn-primary small" data-run-pipe="${esc(p.id)}">▶ Синхронизация + Возврат</button></td>
+            <td style="display:flex;gap:4px;">
+              <button class="btn btn-primary small" data-run-pipe="${esc(p.id)}">▶ Синхронизация</button>
+              <button class="btn btn-outline small" data-toggle-pipe="${esc(p.id)}" data-next-en="${p.enabled === false ? "true" : "false"}">${p.enabled === false ? "▶ Вкл" : "⏸ Пауза"}</button>
+            </td>
           </tr>
         `,
         )
         .join("");
+      tbody.querySelectorAll("[data-toggle-pipe]").forEach((btn) =>
+        btn.addEventListener("click", async () => {
+          try {
+            const nextEn = btn.dataset.nextEn === "true";
+            await apiFetch(
+              `/api/integrations/pipelines/${encodeURIComponent(btn.dataset.togglePipe)}/toggle`,
+              {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ enabled: nextEn }),
+              },
+            );
+            await loadErpPipelines();
+            toast(
+              nextEn
+                ? "Авто-синхронизация включена"
+                : "Авто-синхронизация на паузе",
+            );
+          } catch (err) {
+            toast(err.message, "err");
+          }
+        }),
+      );
       tbody.querySelectorAll("[data-run-pipe]").forEach((btn) =>
         btn.addEventListener("click", async () => {
           btn.disabled = true;
@@ -3070,6 +3375,20 @@
         activeUxDash = saved;
         await loadUxBuilder();
         toast(`UX-дашборд «${saved.name}» сохранён`);
+      } catch (err) {
+        toast(err.message, "err");
+      }
+    });
+    byId("btn-ux-del-dash")?.addEventListener("click", async () => {
+      if (!activeUxDash?.id)
+        return toast("Не выбран сохранённый дашборд", "err");
+      try {
+        await apiFetch(
+          `/api/ux/dashboards/${encodeURIComponent(activeUxDash.id)}`,
+          { method: "DELETE" },
+        );
+        await loadUxBuilder();
+        toast("UX-дашборд удалён");
       } catch (err) {
         toast(err.message, "err");
       }

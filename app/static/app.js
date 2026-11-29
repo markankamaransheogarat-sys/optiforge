@@ -2892,6 +2892,64 @@ async function loadCockpit() {
         mTb.appendChild(tr);
       }
     }
+
+    const wfInbox = $("cockpit-wf-inbox");
+    if (wfInbox) {
+      const pending = (data.saved_models || []).filter(
+        (m) => m.workflow_status === "IN_REVIEW",
+      );
+      if (!pending.length) {
+        wfInbox.classList.add("hidden");
+        wfInbox.innerHTML = "";
+      } else {
+        wfInbox.classList.remove("hidden");
+        wfInbox.innerHTML = `
+          <div style="border:1px solid #fde68a;background:#fffbeb;border-radius:6px;padding:8px 10px;">
+            <strong style="font-size:12px;color:#92400e;">📋 Задачи на согласование (${pending.length})</strong>
+            <div style="display:flex;flex-direction:column;gap:4px;margin-top:6px;">
+              ${pending
+                .map(
+                  (m) => `
+                  <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;background:#fff;border:1px solid #fef3c7;border-radius:4px;padding:5px 8px;font-size:12px;">
+                    <span><strong>${esc(m.name)}</strong> <span class="muted">(${esc(DOMAIN_RU[m.domain_category] || m.domain_category)} • ${esc(m.version_tag)})</span></span>
+                    <div style="display:flex;gap:4px;">
+                      <button class="btn btn-primary small" data-wf-approve="${esc(m.id)}">✓ Утвердить</button>
+                      <button class="btn btn-outline small" data-wf-open="${esc(m.id)}">Открыть</button>
+                    </div>
+                  </div>
+                `,
+                )
+                .join("")}
+            </div>
+          </div>
+        `;
+        wfInbox.querySelectorAll("[data-wf-approve]").forEach((btn) =>
+          btn.addEventListener("click", async () => {
+            try {
+              await apiFetch(
+                `/api/universal/models/${encodeURIComponent(btn.dataset.wfApprove)}/workflow`,
+                {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({ status: "APPROVED" }),
+                },
+              );
+              await loadCockpit();
+              toast("Модель утверждена");
+            } catch (err) {
+              toast(err.message, "err");
+            }
+          }),
+        );
+        wfInbox
+          .querySelectorAll("[data-wf-open]")
+          .forEach((btn) =>
+            btn.addEventListener("click", () =>
+              openSavedUniversalModel(btn.dataset.wfOpen),
+            ),
+          );
+      }
+    }
   } catch (err) {
     toast(err.message, "err");
   }

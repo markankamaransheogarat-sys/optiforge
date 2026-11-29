@@ -197,6 +197,18 @@ def test_real_browser_e2e_cockpit_universal_bom_blackouts_gantt(tmp_path: Path) 
             assert page.locator("#hc-hierarchy-tbody tr").count() >= 4
             assert page.locator("#hc-cells-tbody tr").count() == 24
             assert page.locator("#hc-overrides-tbody tr").count() >= 1
+
+            # Test Pivot orientation switch & Formula Bar inspection & Hypercube Variance
+            page.select_option("#hc-pivot-mode", "period_cols")
+            assert page.locator("#hc-cells-tbody tr").count() >= 12
+            page.locator("#hc-cells-tbody .hc-ro-cell").first.click()
+            assert "fx " in page.inner_text("#hc-formula-bar")
+            page.select_option("#hc-pivot-mode", "standard")
+            assert page.locator("#hc-cells-tbody tr").count() == 24
+
+            page.click("#btn-hc-variance")
+            page.wait_for_selector("#hc-variance-wrap:not(.hidden) tbody tr", timeout=8000)
+            assert page.locator("#hc-variance-wrap tbody tr").count() >= 1
             ov_before = page.locator("#hc-overrides-tbody tr").count()
             hc_inp = page.locator("#hc-cells-tbody .hc-cell-input").first
             hc_inp.fill("42")

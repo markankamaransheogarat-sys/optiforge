@@ -246,7 +246,7 @@ def default_ux_items(workspace_id: str = "default") -> dict[str, Any]:
         steps=[
             ProcessStepSpec(
                 step_type="run_dq_audit",
-                label="1. Data Quality Firewall",
+                label="1. Аудит качества данных",
             ),
             ProcessStepSpec(
                 step_type="run_ibp_cascade",
