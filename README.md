@@ -69,7 +69,10 @@ with OptiForgeClient("http://127.0.0.1:8095", token="ofk_...", workspace_id="def
 3. **Поиск оптимума (`alns.py`):** на каждой итерации оператор разрушения (`worst_cost`, `shaw_related`, `bottleneck_block`, `random_destroy`) извлекает часть заказов, а оператор восстановления (`best_insertion`, `regret_2`, `family_cluster`, `neural_guided`) заново распределяет их по линиям.
 4. **Имитация отжига (Simulated Annealing):** чтобы не застрять в локальном минимуме, в начале расчёта алгоритм с вероятностью $\exp(-\Delta / T)$ допускает временное небольшое ухудшение стоимости (`delta >= 0`), постепенно снижая порог `temp *= 0.965` до `min_temp = 0.5` (с повторным подогревом при застое более 60 итераций).
 5. **Единая целевая функция (`evaluator.py`):**
-   $$\text{total\_cost} = \text{tardiness\_cost} + \text{setup\_cost} + \text{run\_cost} + \text{overtime\_cost} + \text{makespan\_cost} + \text{stockout\_penalty} + \text{holding\_cost} + \text{spoilage\_cost}$$
+   ```text
+   total_cost = tardiness_cost + setup_cost + run_cost + overtime_cost
+              + makespan_cost + stockout_penalty + holding_cost + spoilage_cost
+   ```
    Внутри каждого прогона дополнительно проверяются технологический DAG предшественников, окна недоступности (`blackouts`), FIFO-партии скоропортящегося сырья и лимиты склада.
 
 ### 2. Замкнутый цикл `APS → FP&A` (`app/engine/fpa_bridge.py`)
