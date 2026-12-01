@@ -2378,11 +2378,14 @@ async def system_runtime_diagnostics(request: Request) -> dict[str, Any]:
     bus = _event_bus(request)
     ws = _workspace_id(request)
     store = getattr(request.app.state, "object_store", None)
+    from app.engine.native_core import get_native_core_status
+
     return {
         "status": "healthy" if res.success else "degraded",
         "env_mode": settings.env_mode,
         "python_version": sys.version.split()[0],
         "scipy_version": scipy.__version__,
+        "native_rust_core": get_native_core_status(),
         "highs_lp_benchmark_ms": bench_ms,
         "sqlite_db_kb": round(db_bytes / 1024.0, 2),
         "pg_status": getattr(request.app.state, "pg_status", {"connected": False}),
