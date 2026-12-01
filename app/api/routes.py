@@ -113,8 +113,11 @@ from app.universal.excel_io import (
 from app.universal.hypercube import (
     HypercubeModel,
     HypercubeSolveResponse,
+    HypercubeViewportRequest,
+    HypercubeViewportResponse,
     compile_and_solve_hypercube_with_links,
     list_hypercube_presets,
+    slice_hypercube_viewport,
 )
 from app.universal.models import (
     AuditTrailEntry,
@@ -1651,6 +1654,25 @@ async def solve_hypercube_endpoint(
         summary=f"{res.solver_engine}, {len(res.slices)} срезов × {len(res.periods)} пер., цель={res.objective_value}",
     )
     return res
+
+
+@router.post("/hypercubes/viewport")
+async def hypercube_viewport_endpoint(
+    req: HypercubeViewportRequest, request: Request
+) -> HypercubeViewportResponse:
+    """Slice a 2D window from a sparse N-D hypercube (supports millions+ logical cells)."""
+    _, repo, _, _ = _deps(request)
+    ws = _workspace_id(request)
+    cube = req.cube
+    cells = req.cells
+    if req.cube_id and cube is None:
+        saved_cube, last_res = repo.get_hypercube(req.cube_id, workspace_id=ws)
+        cube = saved_cube
+        if not cells and last_res is not None:
+            cells = last_res.cells
+    if cube is None:
+        raise OptiForgeError("Необходимо передать cube_id или описание куба")
+    return await asyncio.to_thread(slice_hypercube_viewport, cube, cells, req)
 
 
 @router.post("/hypercubes/export-xlsx")

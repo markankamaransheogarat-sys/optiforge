@@ -1975,8 +1975,12 @@
       res.applied_cube_links && res.applied_cube_links.length
         ? ` • Связи: ${res.applied_cube_links.length}`
         : "";
+    const engineTag =
+      res.storage_engine === "rust_sparse"
+        ? ` • ⚡ Rust Sparse (${res.active_cells_count || 0} / ${(res.logical_cells_count || 0).toLocaleString("ru-RU")} ячеек)`
+        : "";
     byId("hc-res-meta").textContent =
-      `${res.solver_engine} • ${res.total_variables} перем. × ${res.total_constraints} огранич. • ${Math.round((res.runtime_sec || 0) * 1000)} мс${linkInfo}`;
+      `${res.solver_engine} • ${res.total_variables} перем. × ${res.total_constraints} огранич. • ${Math.round((res.runtime_sec || 0) * 1000)} мс${linkInfo}${engineTag}`;
 
     const fxWrap = byId("hc-fx-totals-wrap");
     if (fxWrap) {
@@ -2116,6 +2120,88 @@
       const filteredCells = (res.cells || []).filter(
         (c) => activeFilter === "ALL" || c.slice_key === activeFilter,
       );
+      const vpPageSize = 50;
+      if (typeof window.__hcVpOffset !== "number") window.__hcVpOffset = 0;
+
+      const updateViewportControls = (totalRows) => {
+        const maxOff = Math.max(0, totalRows - vpPageSize);
+        if (window.__hcVpOffset > maxOff) window.__hcVpOffset = 0;
+        const start = window.__hcVpOffset;
+        const end = Math.min(totalRows, start + vpPageSize);
+        const infoEl = byId("hc-viewport-info");
+        if (infoEl) {
+          infoEl.textContent = totalRows
+            ? `Окно Viewport: ${start + 1}–${end} из ${totalRows} строк`
+            : "Окно Viewport: 0 строк";
+        }
+        const prevBtn = byId("btn-hc-vp-prev");
+        const nextBtn = byId("btn-hc-vp-next");
+        if (prevBtn) {
+          prevBtn.disabled = start <= 0;
+          prevBtn.onclick = () => {
+            window.__hcVpOffset = Math.max(0, start - vpPageSize);
+            renderHypercubeResults(res);
+          };
+        }
+        if (nextBtn) {
+          nextBtn.disabled = end >= totalRows;
+          nextBtn.onclick = () => {
+            window.__hcVpOffset = Math.min(maxOff, start + vpPageSize);
+            renderHypercubeResults(res);
+          };
+        }
+        const benchBtn = byId("btn-hc-vp-1b");
+        if (benchBtn && !benchBtn.dataset.wired) {
+          benchBtn.dataset.wired = "1";
+          benchBtn.addEventListener("click", async () => {
+            benchBtn.disabled = true;
+            benchBtn.textContent = "Срез 1B через Rust...";
+            try {
+              const members1k = Array.from(
+                { length: 1000 },
+                (_, i) => `D_${i}`,
+              );
+              const sampleCells = Array.from({ length: 500 }, (_, i) => ({
+                slice_key: `S_${i % 250}`,
+                period: `M${(i % 10) + 1}`,
+                values: { REV: 1000 + i * 17 },
+              }));
+              const vp = await apiFetch("/api/hypercubes/viewport", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  cube: {
+                    name: "1B Sparse Demo",
+                    dimensions: [
+                      { id: "SKU", name: "SKU", members: members1k },
+                      { id: "GEO", name: "GEO", members: members1k },
+                      { id: "CH", name: "CH", members: members1k },
+                    ],
+                    periods: Array.from({ length: 10 }, (_, i) => `M${i + 1}`),
+                    measures: [
+                      { id: "REV", name: "Выручка", kind: "parameter" },
+                    ],
+                  },
+                  cells: sampleCells,
+                  measure_id: "REV",
+                  row_offset: 0,
+                  row_limit: 20,
+                  col_offset: 0,
+                  col_limit: 10,
+                }),
+              });
+              toast(
+                `${vp.storage_engine}: ${vp.logical_cells_count.toLocaleString("ru-RU")} логич. ячеек (активных ${vp.active_cells_count}) → окно 20×10 за ${vp.runtime_ms} мс`,
+              );
+            } catch (err) {
+              toast(err.message, "err");
+            } finally {
+              benchBtn.disabled = false;
+              benchBtn.textContent = "⚡ Тест 1 млрд ячеек (Rust)";
+            }
+          });
+        }
+      };
 
       const renderCellHtml = (id, sliceKey, period, rawVal, rIdx, cIdx) => {
         const dcaMode = dca[`${id}|${sliceKey}|${period}`] || "WRITE";
@@ -2160,10 +2246,20 @@
             rIdx += 1;
           }
         }
-        cb.innerHTML = rowsHtml.join("");
+        updateViewportControls(rowsHtml.length);
+        const vpRows = rowsHtml.slice(
+          window.__hcVpOffset,
+          window.__hcVpOffset + vpPageSize,
+        );
+        cb.innerHTML = vpRows.join("");
       } else {
+        updateViewportControls(filteredCells.length);
+        const vpCells = filteredCells.slice(
+          window.__hcVpOffset,
+          window.__hcVpOffset + vpPageSize,
+        );
         ch.innerHTML = `<tr><th>Срез (измерение)</th><th>Период</th>${mHdrHtml}</tr>`;
-        cb.innerHTML = filteredCells
+        cb.innerHTML = vpCells
           .map(
             (cell, rIdx) => `
             <tr>

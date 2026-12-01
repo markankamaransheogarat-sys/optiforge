@@ -33,7 +33,7 @@ class DimensionSpec(BaseModel):
 
     id: str = Field(..., min_length=1, max_length=40)
     name: str = Field(..., min_length=1, max_length=100)
-    members: list[str] = Field(..., min_length=1, max_length=40)
+    members: list[str] = Field(..., min_length=1, max_length=5000)
     parent_map: dict[str, str] = Field(default_factory=dict)
     properties: dict[str, dict[str, float | str | bool]] = Field(default_factory=dict)
     subsets: dict[str, list[str]] = Field(default_factory=dict)
@@ -120,7 +120,7 @@ class HypercubeCellResult(BaseModel):
 
     slice_key: str
     period: str
-    period_idx: int
+    period_idx: int = 0
     values: dict[str, float]
 
 
@@ -894,3 +894,168 @@ def list_hypercube_presets() -> list[HypercubeModel]:
     )
 
     return [sop, treasury]
+
+
+class HypercubeViewportRequest(BaseModel):
+    """Viewport slicing request over a sparse N-D hypercube (bypasses 50k dense limit)."""
+
+    cube_id: str | None = None
+    cube: HypercubeModel | None = None
+    cells: list[HypercubeCellResult] = Field(default_factory=list)
+    measure_id: str | None = None
+    row_offset: int = Field(default=0, ge=0)
+    row_limit: int = Field(default=50, ge=1, le=500)
+    col_offset: int = Field(default=0, ge=0)
+    col_limit: int = Field(default=30, ge=1, le=200)
+    pivot: bool = False
+
+
+class HypercubeViewportResponse(BaseModel):
+    """2D viewport window extracted from a sparse N-D hypercube."""
+
+    cube_name: str
+    measure_id: str
+    total_rows: int
+    total_cols: int
+    row_offset: int
+    col_offset: int
+    row_labels: list[str]
+    col_labels: list[str]
+    matrix: list[list[float]]
+    storage_engine: str
+    logical_cells_count: int
+    active_cells_count: int
+    runtime_ms: float
+
+
+def slice_hypercube_viewport(
+    cube: HypercubeModel,
+    cells: list[HypercubeCellResult],
+    req: HypercubeViewportRequest,
+) -> HypercubeViewportResponse:
+    """Extract a 2D viewport window using Rust SparseHypercube without materializing dense zeros."""
+    import time
+
+    t0 = time.perf_counter()
+    if not cube.periods:
+        raise DatasetValidationError("Гиперкуб должен содержать хотя бы 1 период")
+    if not cube.measures:
+        raise DatasetValidationError("Гиперкуб должен содержать хотя бы 1 показатель")
+
+    measure_id = req.measure_id or cube.measures[0].id
+    m_ids = [m.id for m in cube.measures]
+    if measure_id not in m_ids:
+        raise DatasetValidationError(f"Показатель '{measure_id}' не найден в гиперкубе")
+
+    # Collect active slices without materializing full Cartesian product
+    slice_seen: dict[str, int] = {}
+    for c in cells:
+        if c.slice_key not in slice_seen:
+            slice_seen[c.slice_key] = len(slice_seen)
+    for ov_key in cube.cell_overrides:
+        parts = ov_key.split("|")
+        if len(parts) == 4 and parts[0] == "VAL" and parts[2] not in slice_seen:
+            slice_seen[parts[2]] = len(slice_seen)
+    if not slice_seen:
+        slice_seen["Итого"] = 0
+
+    active_slices = list(slice_seen.keys())
+    p_idx = {p: i for i, p in enumerate(cube.periods)}
+    m_idx = {m: i for i, m in enumerate(m_ids)}
+
+    # True logical cardinality across all declared dimensions * periods * measures
+    if cube.dimensions:
+        dim_prod = math.prod(max(len(d.members), 1) for d in cube.dimensions)
+    else:
+        dim_prod = max(len(active_slices), 1)
+    logical_cells_count = dim_prod * len(cube.periods) * len(m_ids)
+
+    n_s = max(len(active_slices), 1)
+    n_p = max(len(cube.periods), 1)
+    n_m = max(len(m_ids), 1)
+
+    bulk_items: list[tuple[list[int], float]] = []
+    for c in cells:
+        si = slice_seen.get(c.slice_key)
+        pi = p_idx.get(c.period)
+        if si is None or pi is None:
+            continue
+        for mid, mv in c.values.items():
+            mi = m_idx.get(mid)
+            if mi is not None and abs(float(mv)) >= 1e-12:
+                bulk_items.append(([si, pi, mi], float(mv)))
+
+    for ov_key, ov_val in cube.cell_overrides.items():
+        parts = ov_key.split("|")
+        if len(parts) == 4 and parts[0] == "VAL":
+            _, mid, sk, per = parts
+            si = slice_seen.get(sk)
+            pi = p_idx.get(per)
+            mi = m_idx.get(mid)
+            if si is not None and pi is not None and mi is not None and abs(float(ov_val)) >= 1e-12:
+                bulk_items.append(([si, pi, mi], float(ov_val)))
+
+    row_axis = 1 if req.pivot else 0
+    col_axis = 0 if req.pivot else 1
+    all_row_labels = cube.periods if req.pivot else active_slices
+    all_col_labels = active_slices if req.pivot else cube.periods
+
+    total_rows = len(all_row_labels)
+    total_cols = len(all_col_labels)
+    r_off = min(req.row_offset, max(total_rows - 1, 0))
+    c_off = min(req.col_offset, max(total_cols - 1, 0))
+    row_labels = all_row_labels[r_off : r_off + req.row_limit]
+    col_labels = all_col_labels[c_off : c_off + req.col_limit]
+
+    storage_engine = "python_dense"
+    active_count = len(bulk_items)
+    matrix: list[list[float]]
+
+    try:
+        from app.engine.native_core import RUST_AVAILABLE, create_sparse_hypercube
+
+        if RUST_AVAILABLE:
+            rc = create_sparse_hypercube([n_s, n_p, n_m])
+            rc.bulk_set(bulk_items)
+            active_count = int(rc.nnz())
+            matrix = rc.slice_window(
+                [(2, m_idx[measure_id])],
+                row_axis,
+                col_axis,
+                r_off,
+                req.row_limit,
+                c_off,
+                req.col_limit,
+            )
+            storage_engine = "rust_sparse"
+        else:
+            raise RuntimeError("fallback")
+    except Exception:
+        r_cnt = len(row_labels)
+        c_cnt = len(col_labels)
+        matrix = [[0.0] * c_cnt for _ in range(r_cnt)]
+        target_mi = m_idx[measure_id]
+        for coords, val in bulk_items:
+            if coords[2] != target_mi:
+                continue
+            r = coords[row_axis]
+            c = coords[col_axis]
+            if r_off <= r < r_off + r_cnt and c_off <= c < c_off + c_cnt:
+                matrix[r - r_off][c - c_off] = val
+
+    elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 3)
+    return HypercubeViewportResponse(
+        cube_name=cube.name,
+        measure_id=measure_id,
+        total_rows=total_rows,
+        total_cols=total_cols,
+        row_offset=r_off,
+        col_offset=c_off,
+        row_labels=row_labels,
+        col_labels=col_labels,
+        matrix=matrix,
+        storage_engine=storage_engine,
+        logical_cells_count=logical_cells_count,
+        active_cells_count=active_count,
+        runtime_ms=elapsed_ms,
+    )

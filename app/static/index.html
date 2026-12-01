@@ -2840,6 +2840,37 @@
                   fx: Выберите ячейку таблицы для просмотра формулы или режима
                   доступа
                 </div>
+                <div
+                  id="hc-viewport-bar"
+                  style="
+                    display: flex;
+                    justify-content: space-between;
+                    align-items: center;
+                    gap: 8px;
+                    flex-wrap: wrap;
+                    margin-bottom: 6px;
+                    font-size: 11px;
+                  "
+                >
+                  <span id="hc-viewport-info" class="muted mono"
+                    >Окно Viewport: 0–0</span
+                  >
+                  <div style="display: flex; gap: 6px; align-items: center">
+                    <button id="btn-hc-vp-prev" class="btn btn-outline small">
+                      ◀ Пред
+                    </button>
+                    <button id="btn-hc-vp-next" class="btn btn-outline small">
+                      След ▶
+                    </button>
+                    <button
+                      id="btn-hc-vp-1b"
+                      class="btn btn-charcoal small"
+                      title="Проверить срез окна 20×10 из куба на 1 млрд логических ячеек через Rust SparseHypercube"
+                    >
+                      ⚡ Тест 1 млрд ячеек (Rust)
+                    </button>
+                  </div>
+                </div>
                 <div class="table-wrap" style="max-height: 240px">
                   <table class="grid-table">
                     <thead id="hc-cells-head"></thead>

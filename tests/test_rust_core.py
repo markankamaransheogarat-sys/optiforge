@@ -80,3 +80,53 @@ def test_rust_native_annealing_speed_and_improvement() -> None:
     assert set(best_seq) == set(init_seq)
     assert best_cost > 0
     assert elapsed_ms < 250.0  # 5,000 SA iterations over 80 jobs in < 250ms
+
+
+def test_hypercube_viewport_10b_logical_cells_endpoint(tmp_path) -> None:
+    from fastapi.testclient import TestClient
+
+    from app.config import Settings
+    from app.main import create_app
+
+    settings = Settings(
+        data_dir=tmp_path,
+        db_path=tmp_path / "test.db",
+        neural_weights_path=tmp_path / "weights.npz",
+    )
+    members_1k = [f"M_{i}" for i in range(1000)]
+    cells = [
+        {"slice_key": f"S_{i}", "period": f"P{(i % 10) + 1}", "values": {"REV": float(100 + i)}}
+        for i in range(200)
+    ]
+    with TestClient(create_app(settings)) as client:
+        r = client.post(
+            "/api/hypercubes/viewport",
+            json={
+                "cube": {
+                    "name": "10B Sparse Cube",
+                    "dimensions": [
+                        {"id": "D1", "name": "SKU", "members": members_1k},
+                        {"id": "D2", "name": "Store", "members": members_1k},
+                        {"id": "D3", "name": "Channel", "members": members_1k},
+                    ],
+                    "periods": [f"P{i + 1}" for i in range(10)],
+                    "measures": [{"id": "REV", "name": "Revenue", "kind": "parameter"}],
+                },
+                "cells": cells,
+                "measure_id": "REV",
+                "row_offset": 10,
+                "row_limit": 15,
+                "col_offset": 0,
+                "col_limit": 10,
+                "pivot": False,
+            },
+        )
+        assert r.status_code == 200
+        data = r.json()
+        assert data["logical_cells_count"] == 10_000_000_000
+        assert data["active_cells_count"] == 200
+        assert data["total_rows"] == 200
+        assert len(data["row_labels"]) == 15
+        assert len(data["matrix"]) == 15
+        if RUST_AVAILABLE:
+            assert data["storage_engine"] == "rust_sparse"
