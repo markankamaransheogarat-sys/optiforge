@@ -1,6 +1,14 @@
 # OptiForge — Enterprise EPM / IBP & Neural-Heuristic APS Platform
 
-**OptiForge** — корпоративная платформа интегрированного бизнес-планирования (**EPM / IBP**) и производственного планирования (**APS**), объединяющая в одном контуре многомерные финансовые гиперкубы, точный математический оптимизатор **HiGHS (LP / MILP)**, цеховой метаэвристический планировщик (**ALNS + NeuroSchedule MLP**) и замкнутый цикл передачи экономики цеха в бюджет (**APS → FP&A**).
+[🇬🇧 English README](README.en.md)
+
+**OptiForge** — корпоративная платформа интегрированного бизнес-планирования (**EPM / IBP**) и производственного планирования (**APS**), объединяющая в одном контуре многомерные финансовые гиперкубы, нативное **Rust PyO3 ядро** (`optiforge_core`), точный математический оптимизатор **HiGHS (LP / MILP)**, цеховой метаэвристический планировщик (**ALNS + NeuroSchedule MLP**) и замкнутый цикл передачи экономики цеха в бюджет (**APS → FP&A**).
+
+## Скриншоты интерфейса
+
+| Кабинет директора (IBP & Драйверы) | Гант + Explainable Solver | Кубы N-D (Pivot & Формулы) |
+| :---: | :---: | :---: |
+| ![Кабинет директора](docs/assets/cockpit.png) | ![Гант и объяснение решения](docs/assets/gantt_explain.png) | ![N-D Кубы](docs/assets/hypercubes.png) |
 
 ---
 
@@ -11,7 +19,8 @@
 - **Производственная физика:** матричные переналадки/мойки по семействам SKU, допуски и скорости линий, окна ППР/смен (`blackout_windows`), технологические маршруты предшествования (DAG), сверхурочные.
 - **Склад, закупки и скоропорт:** хронологический баланс сырья по рецептурам BOM, FIFO-списание по сроку годности (`spoilage_cost`), лимиты ёмкости склада, стоимость хранения и автоматический подбор закупок через **HiGHS MILP** (`procurement.py`).
 - **Нейросеть `NeuroSchedulePolicy`** (`neural.py`): 3-слойный Residual MLP на NumPy (`14 → 48 → 48 → 2`, GELU + AdamW), обучаемый на элитных решениях ALNS для оценки риска срыва сроков и приоритетов.
-- **Стресс-анализ и ручная правка:** граница Парето *Издержки vs SLA* (`pareto.py`), Монте-Карло P50/P95 (`montecarlo.py`), аудит и авто-исправление аномалий данных (`dq_firewall.py`), drag-and-drop перестановка операций на Ганте (`rescheduler.py`).
+- **Стресс-анализ, объяснение и ручная правка:** кнопка **«Почему так посчиталось?»** (`explainer.py` — декомпозиция издержек, узкие места и маржинальная цена часа простоя), **What-If Стресс-симулятор** (поломка линии, сырьё +20%, срочные заказы в 1 клик с дельтой EBITDA), граница Парето *Издержки vs SLA* (`pareto.py`), Монте-Карло P50/P95 (`montecarlo.py`), аудит данных (`dq_firewall.py`), drag-and-drop перестановка на Ганте (`rescheduler.py`) и **6 отраслевых пресетов** (молочка, фарма, FMCG, ЧПУ-металлообработка, швейный цех, фулфилмент WB/Ozon).
+- **Нативное Rust PyO3-ядро (`rust_core/` / `native_core.py`):** опциональное расширение `optiforge_core` с разреженным N-D кубом `SparseHypercube` (**1 млрд логических ячеек** с 50k активными значениями и агрегацией за ~38 мс) и без-GIL отжигом `fast_annealing_sequence` (**10 000 итераций на 100 заказах за ~3 мс**).
 
 ### 2. N-мерные гиперкубы (OLAP / FP&A) и MILP-конструктор — `app/universal/`, `app/olap/`
 - **N-D Hypercube** (`hypercube.py`): произвольные измерения, иерархии (`parent_map`), подмножества (`subsets`), свойства элементов (`properties`), управление доступом (`DCA` Read/Write), переходящие остатки (`rolling_stock`) и авто-компиляция в **HiGHS LP/MILP**.
@@ -27,7 +36,7 @@
 ### 4. Enterprise Backend, Безопасность и SDK — `app/api/`, `app/storage/`, `sdk/`
 - **Мультитенантность и безопасность:** строгая изоляция контуров (`X-Workspace-Id`), RBAC (`director`, `analyst`, `viewer`), сервисные API-ключи (`ofk_...`) с отзывом, отзыв и ротация пользовательских сессий (`/api/auth/logout`, `/api/auth/refresh`), `CORSMiddleware`, sliding-window Rate Limiter (`429`), оптимистичная блокировка версий (`409 Conflict`), аудит-лог и Time-Travel откат сценариев.
 - **Хранилище и кластер:** SQLite (WAL) с версионированными миграциями (`migrations.py`) + пуловый **PostgreSQL** (`asyncpg`, `pg_adapter.py`), **Redis** Pub/Sub для WebSocket-хаба и статусов задач (`realtime.py`, `jobs.py`), **S3 / MinIO** ObjectStore (`object_store.py`).
-- **Интеграции и наблюдаемость:** SQL/REST/1C OData-коннекторы с авто-планировщиком и Write-Back вебхуками (`pipelines.py`), OpenMetrics `/metrics` для Prometheus, структурированные JSON-логи с `X-Request-Id` и официальный **Python SDK** (`sdk/optiforge_client.py`).
+- **Интеграции, алерты и наблюдаемость:** SQL/REST/1C OData-коннекторы с авто-планировщиком (`pipelines.py`), отправка критических алертов Control Tower в **Telegram Bot API и Webhook** (`POST /api/alerts/dispatch`), OpenMetrics `/metrics` для Prometheus, структурированные JSON-логи с `X-Request-Id` и официальный **Python SDK** (`sdk/optiforge_client.py`).
 
 ---
 
@@ -138,8 +147,9 @@ optiforge/
 │   ├── universal/      # HiGHS MILP/LP солвер, N-D Hypercube, UX Builder, VaR, Tornado, Board Pack
 │   ├── config.py       # Конфигурация среды и production safety checks
 │   └── main.py         # Фабрика приложения, CORS, Rate Limiter, JSON-логи
+├── rust_core/          # Нативное Rust PyO3 ядро (SparseHypercube + Native SA)
 ├── sdk/                # Официальный Python-клиент (OptiForgeClient)
-├── tests/              # 72 автотеста (unit, API, security, Redis, Playwright E2E)
+├── tests/              # 78 автотестов (unit, API, security, Rust core, Playwright E2E)
 ├── docker-compose.yml  # Продовый стек: PostgreSQL 16 + Redis 7 + OptiForge + Caddy
 └── Dockerfile
 ```
