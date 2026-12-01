@@ -800,6 +800,25 @@
 
     byId("btn-olap-add-formula")?.addEventListener("click", addOlapFormula);
     byId("btn-run-montecarlo")?.addEventListener("click", runMonteCarlo);
+    byId("btn-explain-schedule")?.addEventListener("click", runExplainSchedule);
+    byId("btn-toggle-whatif")?.addEventListener("click", () => {
+      byId("whatif-box")?.classList.toggle("hidden");
+    });
+    byId("btn-run-whatif")?.addEventListener("click", () => runWhatIfStress());
+    document.querySelectorAll("[data-whatif-preset]").forEach((btn) =>
+      btn.addEventListener("click", () => {
+        const p = btn.dataset.whatifPreset;
+        const downEl = byId("whatif-down-hrs");
+        const matEl = byId("whatif-mat-pct");
+        const rushEl = byId("whatif-rush-pct");
+        const setupEl = byId("whatif-setup-pct");
+        if (downEl) downEl.value = p === "outage" ? "8" : "0";
+        if (matEl) matEl.value = p === "mat20" ? "20" : "0";
+        if (rushEl) rushEl.value = p === "rush30" ? "30" : "0";
+        if (setupEl) setupEl.value = p === "setup30" ? "-30" : "0";
+        runWhatIfStress(btn.textContent.trim());
+      }),
+    );
     byId("btn-gantt-sync-fpa")?.addEventListener("click", syncApsScheduleToFpa);
     byId("btn-run-pareto")?.addEventListener("click", runParetoFrontier);
 
@@ -3451,6 +3470,140 @@
         toast(err.message, "err");
       }
     });
+  }
+
+  async function runExplainSchedule() {
+    const dsId = typeof state !== "undefined" ? state.activeDataset?.id : null;
+    const box = byId("explain-box");
+    if (!dsId || !box) {
+      return toast("Сначала выберите модель и запустите оптимизацию", "err");
+    }
+    const runId =
+      typeof state !== "undefined" ? state.activeResult?.run_id : null;
+    const q = runId ? `?run_id=${encodeURIComponent(runId)}` : "";
+    try {
+      const rep = await apiFetch(
+        `/api/schedule/${encodeURIComponent(dsId)}/explain${q}`,
+      );
+      box.classList.remove("hidden");
+      const driversHtml = (rep.cost_drivers || [])
+        .slice(0, 5)
+        .map(
+          (d) =>
+            `<li><strong>${esc(d.label_ru)}:</strong> ${fmtCost(d.amount_rub)} (${d.share_pct}%)</li>`,
+        )
+        .join("");
+      const bnHtml = (rep.bottlenecks || [])
+        .slice(0, 4)
+        .map(
+          (b) =>
+            `<tr>
+              <td><strong>${esc(b.machine_name)}</strong> (${esc(b.machine_id)})</td>
+              <td class="mono">${b.utilization_pct}%</td>
+              <td class="mono">${b.setup_hours} ч (${b.setup_share_pct}%)</td>
+              <td class="mono">${b.late_jobs}</td>
+              <td class="mono">${fmtCost(b.marginal_setup_saving_rub_per_hr)}/ч</td>
+              <td><span class="tag ${b.status === "CRITICAL" ? "tag-err" : b.status === "ELEVATED" ? "tag-warn" : "tag-ok"}">${esc(b.status)}</span></td>
+            </tr>`,
+        )
+        .join("");
+      const recsHtml = (rep.actionable_recommendations || [])
+        .map((r) => `<li>${esc(r)}</li>`)
+        .join("");
+
+      box.innerHTML = `
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+          <strong>🧠 Объяснение решения солвера</strong>
+          <button class="btn btn-outline small" onclick="document.getElementById('explain-box').classList.add('hidden')">Скрыть</button>
+        </div>
+        <p style="margin:0 0 8px 0;">${esc(rep.executive_summary_ru)}</p>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:10px;margin-bottom:8px;">
+          <div>
+            <strong>Структура издержек</strong>
+            <ul style="margin:4px 0 0 18px;padding:0;font-size:12px;">${driversHtml}</ul>
+          </div>
+          <div>
+            <strong>Рекомендации</strong>
+            <ul style="margin:4px 0 0 18px;padding:0;font-size:12px;">${recsHtml}</ul>
+          </div>
+        </div>
+        <table class="data-table" style="font-size:11px;">
+          <thead>
+            <tr>
+              <th>Линия</th>
+              <th>Загрузка</th>
+              <th>Переналадки</th>
+              <th>Срывы</th>
+              <th>Цена 1ч простоя</th>
+              <th>Статус</th>
+            </tr>
+          </thead>
+          <tbody>${bnHtml}</tbody>
+        </table>
+      `;
+    } catch (err) {
+      toast(err.message, "err");
+    }
+  }
+
+  async function runWhatIfStress(presetName = "Стресс-сценарий") {
+    const dsId = typeof state !== "undefined" ? state.activeDataset?.id : null;
+    const outEl = byId("whatif-result");
+    if (!dsId || !outEl) {
+      return toast("Сначала выберите модель и запустите оптимизацию", "err");
+    }
+    const downHrs = parseFloat(byId("whatif-down-hrs")?.value || "0") || 0;
+    const matPct = parseFloat(byId("whatif-mat-pct")?.value || "0") || 0;
+    const rushPct = parseFloat(byId("whatif-rush-pct")?.value || "0") || 0;
+    const setupPct = parseFloat(byId("whatif-setup-pct")?.value || "0") || 0;
+    outEl.innerHTML =
+      '<span class="muted">Пересчитываем расписание под шоком...</span>';
+    try {
+      const res = await apiFetch(
+        `/api/schedule/${encodeURIComponent(dsId)}/what-if`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            run_id:
+              typeof state !== "undefined" ? state.activeResult?.run_id : null,
+            scenario_name: presetName,
+            machine_down_id: downHrs > 0 ? "__BOTTLENECK__" : null,
+            down_duration_hours: downHrs,
+            material_cost_pct: matPct,
+            rush_orders_pct: rushPct,
+            setup_change_pct: setupPct,
+          }),
+        },
+      );
+      const rows = (res.metrics || [])
+        .map((m) => {
+          const isGood =
+            m.metric === "on_time_pct" || m.metric === "ebitda"
+              ? m.delta >= 0
+              : m.delta <= 0;
+          const sign = m.delta > 0 ? "+" : "";
+          return `<tr>
+            <td><strong>${esc(m.label_ru)}</strong></td>
+            <td class="mono">${m.baseline.toLocaleString("ru-RU")} ${esc(m.unit)}</td>
+            <td class="mono">${m.stressed.toLocaleString("ru-RU")} ${esc(m.unit)}</td>
+            <td class="mono"><span class="tag ${m.delta === 0 ? "" : isGood ? "tag-ok" : "tag-err"}">${sign}${m.delta.toLocaleString("ru-RU")} ${esc(m.unit)} (${sign}${m.delta_pct}%)</span></td>
+          </tr>`;
+        })
+        .join("");
+      outEl.innerHTML = `
+        <p style="margin:0 0 6px 0;font-size:12px;"><strong>${esc(res.impact_summary_ru)}</strong></p>
+        <table class="data-table" style="font-size:11px;">
+          <thead>
+            <tr><th>Показатель</th><th>База</th><th>Стресс</th><th>Дельта</th></tr>
+          </thead>
+          <tbody>${rows}</tbody>
+        </table>
+      `;
+    } catch (err) {
+      outEl.innerHTML = "";
+      toast(err.message, "err");
+    }
   }
 
   async function syncApsScheduleToFpa() {

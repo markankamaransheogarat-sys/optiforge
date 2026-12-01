@@ -43,6 +43,13 @@ from app.domain.models import (
 )
 from app.engine.compiled import compile_problem
 from app.engine.dq_firewall import DataQualityReport, audit_dataset_quality, autofix_dataset_quality
+from app.engine.explainer import (
+    ExplainReport,
+    WhatIfRequest,
+    WhatIfResponse,
+    explain_schedule,
+    run_what_if_stress_test,
+)
 from app.engine.fpa_bridge import (
     ApsToFpaSyncRequest,
     ApsToFpaSyncResponse,
@@ -1052,6 +1059,46 @@ async def compute_aps_pareto_frontier(dataset_id: str, request: Request) -> Pare
     _, repo, policy, _ = _deps(request)
     ds = repo.get_dataset(dataset_id, workspace_id=_workspace_id(request))
     return await asyncio.to_thread(compute_pareto_frontier, ds, policy)
+
+
+@router.get("/schedule/{dataset_id}/explain")
+async def explain_aps_schedule_endpoint(
+    dataset_id: str,
+    request: Request,
+    run_id: str | None = None,
+) -> ExplainReport:
+    """Return deterministic quantitative breakdown of cost drivers, bottlenecks & setups."""
+    _, repo, _, _ = _deps(request)
+    ws = _workspace_id(request)
+    ds = repo.get_dataset(dataset_id, workspace_id=ws)
+    if run_id:
+        run_res = repo.get_run(run_id, workspace_id=ws)
+    else:
+        runs = repo.list_runs(dataset_id, limit=1, workspace_id=ws)
+        if not runs:
+            raise OptiForgeError("Сначала выполните оптимизацию расписания для объяснения решения")
+        run_res = repo.get_run(runs[0]["run_id"], workspace_id=ws)
+    return await asyncio.to_thread(explain_schedule, ds, run_res)
+
+
+@router.post("/schedule/{dataset_id}/what-if")
+async def run_aps_what_if_endpoint(
+    dataset_id: str,
+    req: WhatIfRequest,
+    request: Request,
+) -> WhatIfResponse:
+    """Run fast Base vs Stress What-If simulation over an existing APS schedule."""
+    _, repo, _, _ = _deps(request)
+    ws = _workspace_id(request)
+    ds = repo.get_dataset(dataset_id, workspace_id=ws)
+    if req.run_id:
+        run_res = repo.get_run(req.run_id, workspace_id=ws)
+    else:
+        runs = repo.list_runs(dataset_id, limit=1, workspace_id=ws)
+        if not runs:
+            raise OptiForgeError("Сначала выполните оптимизацию расписания для What-If анализа")
+        run_res = repo.get_run(runs[0]["run_id"], workspace_id=ws)
+    return await asyncio.to_thread(run_what_if_stress_test, ds, run_res, req)
 
 
 # --- Universal Business & Financial Mix Optimizer (HiGHS LP/MILP + Nonlinear) ---
