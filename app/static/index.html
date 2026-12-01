@@ -162,6 +162,20 @@
         >
           ⚙ SaaS/SQL
         </button>
+        <button
+          id="btn-tour-toggle"
+          class="btn btn-outline small"
+          title="Показать / скрыть быстрый гид по платформе"
+          style="background: #1d4ed8; color: #ffffff; border-color: #3b82f6"
+        >
+          🧭 Гид
+        </button>
+        <span
+          class="sys-badge mono"
+          id="rust-core-badge"
+          title="Статус нативного Rust PyO3 ядра"
+          >Core: проверка...</span
+        >
         <span class="sys-badge mono" id="auth-role-badge"
           >Роль: Гость/Лок.</span
         >
@@ -290,6 +304,68 @@
         <span>Температура: <strong id="live-temp">—</strong></span>
       </div>
     </div>
+
+    <!-- Приветственный гид-туториал (что, куда и зачем) -->
+    <section id="onboarding-tour-banner" class="tour-banner">
+      <div class="tour-banner-head">
+        <div class="tour-banner-title">
+          <h3>🧭 Быстрый гид по OptiForge: как всё работает</h3>
+          <span class="tour-pill">APS + HiGHS MILP + N-D Кубы + Rust Core</span>
+        </div>
+        <div
+          style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap"
+        >
+          <button id="btn-tour-demo" class="btn btn-primary small">
+            🚀 1-клик демо (Молочный завод)
+          </button>
+          <button
+            id="btn-tour-hide"
+            class="btn btn-outline small"
+            style="
+              background: transparent;
+              color: #cbd5e1;
+              border-color: #475569;
+            "
+          >
+            Свернуть гид
+          </button>
+        </div>
+      </div>
+      <div class="tour-steps">
+        <button class="tour-step" data-tour-jump="home">
+          <div class="tour-step-num">ШАГ 1 • ДАННЫЕ И ПРЕСЕТЫ</div>
+          <div class="tour-step-title">Выберите завод или залейте Excel/1С</div>
+          <div class="tour-step-desc">
+            6 готовых отраслей (Молочка, Фарма, FMCG, ЧПУ, Швейка, Селлеры) или
+            вставка Ctrl+V / 1С OData.
+          </div>
+        </button>
+        <button class="tour-step" data-tour-jump="gantt">
+          <div class="tour-step-num">ШАГ 2 • ЦЕХОВОЙ ДВИЖОК (APS)</div>
+          <div class="tour-step-title">Упакуйте план и откройте Гант</div>
+          <div class="tour-step-desc">
+            ALNS + Отжиг + Нейросеть строят расписание с учётом моек, ППР,
+            FIFO-сырья и переналадок.
+          </div>
+        </button>
+        <button class="tour-step" data-tour-jump="gantt">
+          <div class="tour-step-num">ШАГ 3 • АНАЛИЗ И WHAT-IF</div>
+          <div class="tour-step-title">Почему так + Стресс-тест</div>
+          <div class="tour-step-desc">
+            На Ганте нажмите «Почему так посчиталось?» и «What-If Стресс»
+            (поломка линии, сырьё +20%).
+          </div>
+        </button>
+        <button class="tour-step" data-tour-jump="hypercube">
+          <div class="tour-step-num">ШАГ 4 • БЮДЖЕТ И КАБИНЕТ</div>
+          <div class="tour-step-title">APS → FP&amp;A, Кубы N-D и Директор</div>
+          <div class="tour-step-desc">
+            Передайте затраты цеха в финансовый гиперкуб HiGHS, крутите Pivot и
+            смотрите EBITDA в Кабинете.
+          </div>
+        </button>
+      </div>
+    </section>
 
     <!-- Основная рабочая область (меняется по нижним вкладкам рабочей книги) -->
     <main class="workspace">

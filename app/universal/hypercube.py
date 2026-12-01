@@ -148,6 +148,9 @@ class HypercubeSolveResponse(BaseModel):
     binding_bottlenecks: list[UniversalConstraintResult]
     infeasibility_diagnostics: list[InfeasibilityDiagnostic] = Field(default_factory=list)
     applied_cube_links: list[str] = Field(default_factory=list)
+    storage_engine: str = "python_dense"
+    logical_cells_count: int = 0
+    active_cells_count: int = 0
 
 
 def _has_override(
@@ -621,6 +624,36 @@ def compile_and_solve_hypercube(
 
     binding = [c for c in solved.constraints if c.is_binding][:12]
 
+    storage_engine = "python_dense"
+    logical_cells_count = len(slices) * len(cube.periods) * max(len(cube.measures), 1)
+    active_cells_count = sum(1 for c in cells for v in c.values.values() if abs(float(v)) >= 1e-12)
+    try:
+        from app.engine.native_core import RUST_AVAILABLE, create_sparse_hypercube
+
+        if RUST_AVAILABLE and slices and cube.periods and cube.measures:
+            s_idx = {s: idx for idx, s in enumerate(slices)}
+            p_idx = {p: idx for idx, p in enumerate(cube.periods)}
+            m_idx = {m.id: idx for idx, m in enumerate(cube.measures)}
+            rust_cube = create_sparse_hypercube(
+                [len(slices), len(cube.periods), len(cube.measures)]
+            )
+            bulk_items = []
+            for cell in cells:
+                si = s_idx.get(cell.slice_key)
+                pi = p_idx.get(cell.period)
+                if si is None or pi is None:
+                    continue
+                for mid, mv in cell.values.items():
+                    mi = m_idx.get(mid)
+                    if mi is not None and abs(float(mv)) >= 1e-12:
+                        bulk_items.append(([si, pi, mi], float(mv)))
+            rust_cube.bulk_set(bulk_items)
+            storage_engine = "rust_sparse"
+            logical_cells_count = int(rust_cube.logical_cells())
+            active_cells_count = int(rust_cube.nnz())
+    except Exception:
+        pass
+
     return HypercubeSolveResponse(
         cube_id=cube.id,
         cube_name=cube.name,
@@ -642,6 +675,9 @@ def compile_and_solve_hypercube(
         cells=cells,
         binding_bottlenecks=binding,
         infeasibility_diagnostics=solved.infeasibility_diagnostics,
+        storage_engine=storage_engine,
+        logical_cells_count=logical_cells_count,
+        active_cells_count=active_cells_count,
     )
 
 

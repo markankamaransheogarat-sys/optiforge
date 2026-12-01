@@ -630,6 +630,65 @@ def _worker_entrypoint(
     )
 
 
+def _rust_polish_sequences(
+    problem: CompiledProblem,
+    sequences: list[list[int]],
+    best_eval: SolutionEval,
+    seed: int = 42,
+) -> tuple[list[list[int]], SolutionEval]:
+    """Optionally polish single-machine sequences using GIL-free Rust Simulated Annealing."""
+    if problem.has_precedence or problem.num_materials > 0:
+        return sequences, best_eval
+    try:
+        from app.engine.native_core import RUST_AVAILABLE, native_annealing_sequence
+
+        if not RUST_AVAILABLE:
+            return sequences, best_eval
+    except Exception:
+        return sequences, best_eval
+
+    n_fam = problem.num_families
+    flat_s_min = [float(problem.setup_min[i][j]) for i in range(n_fam) for j in range(n_fam)]
+    flat_s_cost = [float(problem.setup_cost[i][j]) for i in range(n_fam) for j in range(n_fam)]
+
+    cand_seqs = [list(s) for s in sequences]
+    changed = False
+    for m_idx, seq in enumerate(cand_seqs):
+        if len(seq) < 3 or problem.mach_blackouts[m_idx]:
+            continue
+        k = len(seq)
+        local_init = list(range(k))
+        polished_local, _ = native_annealing_sequence(
+            local_init,
+            avail_from=float(problem.mach_avail_from[m_idx]),
+            init_fam=int(problem.mach_init_family_idx[m_idx]),
+            hourly_cost=float(problem.mach_hourly_cost[m_idx]),
+            ot_thresh=float(problem.mach_overtime_thresh[m_idx]),
+            ot_cost_hr=float(problem.mach_overtime_cost_hr[m_idx]),
+            n_fam=n_fam,
+            setup_min=flat_s_min,
+            setup_cost=flat_s_cost,
+            job_fam=[int(problem.job_family_idx[j]) for j in seq],
+            job_rel=[float(problem.job_release[j]) for j in seq],
+            job_due=[float(problem.job_due[j]) for j in seq],
+            job_wt=[float(problem.job_weight[j]) for j in seq],
+            job_proc=[float(problem.job_proc_time[j][m_idx]) for j in seq],
+            iterations=1500,
+            seed=seed + m_idx,
+        )
+        new_seq = [seq[idx] for idx in polished_local]
+        if new_seq != seq:
+            cand_seqs[m_idx] = new_seq
+            changed = True
+
+    if not changed:
+        return sequences, best_eval
+    cand_eval = evaluate_solution(problem, cand_seqs)
+    if cand_eval.total_cost + 1e-6 < best_eval.total_cost:
+        return cand_seqs, cand_eval
+    return sequences, best_eval
+
+
 def run_optimization(
     problem: CompiledProblem,
     *,
@@ -678,7 +737,7 @@ def run_optimization(
     main_has_file = bool(getattr(sys.modules.get("__main__"), "__file__", None))
     use_parallel = workers > 1 and time_limit_sec >= 0.7 and problem.num_jobs >= 8 and main_has_file
     if not use_parallel:
-        return _single_worker_alns(
+        out = _single_worker_alns(
             problem,
             method,
             time_limit_sec,
@@ -686,6 +745,15 @@ def run_optimization(
             neural_priorities=effective_prios,
             neural_risks=effective_risks,
             progress_cb=progress_cb,
+        )
+        p_seqs, p_eval = _rust_polish_sequences(problem, out.best_sequences, out.best_eval, seed)
+        return ALNSRunOutput(
+            best_sequences=p_seqs,
+            best_eval=p_eval,
+            iterations=out.iterations,
+            convergence=out.convergence,
+            operator_stats=out.operator_stats,
+            workers_used=out.workers_used,
         )
 
     init_pool = [
@@ -723,10 +791,13 @@ def run_optimization(
         all_outs = [lead_out] + [fut.result() for fut in futures]
 
     champion = min(all_outs, key=lambda o: o.best_eval.total_cost)
+    p_seqs, p_eval = _rust_polish_sequences(
+        problem, champion.best_sequences, champion.best_eval, seed
+    )
     total_iters = sum(o.iterations for o in all_outs)
     return ALNSRunOutput(
-        best_sequences=champion.best_sequences,
-        best_eval=champion.best_eval,
+        best_sequences=p_seqs,
+        best_eval=p_eval,
         iterations=total_iters,
         convergence=lead_out.convergence,
         operator_stats=champion.operator_stats,

@@ -799,6 +799,7 @@
     });
 
     byId("btn-olap-add-formula")?.addEventListener("click", addOlapFormula);
+    initOnboardingTourAndCoreBadge();
     byId("btn-run-montecarlo")?.addEventListener("click", runMonteCarlo);
     byId("btn-explain-schedule")?.addEventListener("click", runExplainSchedule);
     byId("btn-toggle-whatif")?.addEventListener("click", () => {
@@ -3470,6 +3471,93 @@
         toast(err.message, "err");
       }
     });
+  }
+
+  async function initOnboardingTourAndCoreBadge() {
+    const banner = byId("onboarding-tour-banner");
+    if (banner && localStorage.getItem("optiforge_tour_hidden") === "1") {
+      banner.classList.add("hidden");
+    }
+    byId("btn-tour-toggle")?.addEventListener("click", () => {
+      if (!banner) return;
+      banner.classList.toggle("hidden");
+      localStorage.setItem(
+        "optiforge_tour_hidden",
+        banner.classList.contains("hidden") ? "1" : "0",
+      );
+    });
+    byId("btn-tour-hide")?.addEventListener("click", () => {
+      banner?.classList.add("hidden");
+      localStorage.setItem("optiforge_tour_hidden", "1");
+    });
+    document.querySelectorAll("[data-tour-jump]").forEach((btn) =>
+      btn.addEventListener("click", () => {
+        const target = btn.dataset.tourJump;
+        const navBtn = document.querySelector(`[data-jump="${target}"]`);
+        if (navBtn) navBtn.click();
+      }),
+    );
+
+    byId("btn-tour-demo")?.addEventListener("click", async () => {
+      const btn = byId("btn-tour-demo");
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = "Загружаем и считаем завод...";
+      }
+      try {
+        const ds = await apiFetch("/api/templates/preset-dairy-plant/load", {
+          method: "POST",
+        });
+        const opt = await apiFetch("/api/optimize", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            dataset_id: ds.id,
+            method: "neuro_alns",
+            time_limit_sec: 1.0,
+            workers: 2,
+          }),
+        });
+        if (typeof loadDatasets === "function") {
+          await loadDatasets();
+        }
+        if (typeof selectDataset === "function") {
+          await selectDataset(ds.id);
+        } else if (typeof state !== "undefined") {
+          state.activeDataset = ds;
+          state.activeResult = opt;
+        }
+        document.querySelector('[data-jump="gantt"]')?.click();
+        await runExplainSchedule();
+        toast("Демо-завод «Молочный комбинат» рассчитан и открыт на Ганте!");
+      } catch (err) {
+        toast(err.message, "err");
+      } finally {
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = "🚀 1-клик демо (Молочный завод)";
+        }
+      }
+    });
+
+    const badge = byId("rust-core-badge");
+    if (badge) {
+      try {
+        const diag = await apiFetch("/api/system/diagnostics");
+        const rust = diag?.native_rust_core;
+        if (rust && rust.available) {
+          badge.textContent = "⚡ Rust Core";
+          badge.style.background = "#064e3b";
+          badge.style.color = "#6ee7b7";
+          badge.style.borderColor = "#10b981";
+          badge.title = rust.info || "optiforge_core Rust PyO3 active";
+        } else {
+          badge.textContent = "Python Core";
+        }
+      } catch {
+        badge.textContent = "Core OK";
+      }
+    }
   }
 
   async function runExplainSchedule() {
