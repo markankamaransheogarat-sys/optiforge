@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import json
+import urllib.error
+import urllib.request
 from datetime import UTC, datetime
 from typing import Literal
 
@@ -134,4 +137,119 @@ def build_control_tower_alerts(
         warning_count=warn,
         total_count=len(alerts),
         alerts=alerts,
+    )
+
+
+class AlertDispatchRequest(BaseModel):
+    """Optional override targets for sending a Control Tower alert digest."""
+
+    telegram_bot_token: str | None = None
+    telegram_chat_id: str | None = None
+    webhook_url: str | None = None
+    only_critical: bool = False
+
+
+class AlertDispatchResponse(BaseModel):
+    """Result of dispatching Control Tower alerts to Telegram / Webhook."""
+
+    workspace_id: str
+    alerts_included: int
+    digest_preview: str
+    telegram_sent: bool = False
+    webhook_sent: bool = False
+    errors: list[str] = Field(default_factory=list)
+
+
+def format_alerts_digest(
+    resp: ControlTowerAlertsResponse,
+    *,
+    workspace_id: str = "default",
+    only_critical: bool = False,
+) -> tuple[str, int]:
+    """Format prioritized Control Tower alerts into a concise Russian digest."""
+    items = [a for a in resp.alerts if (not only_critical or a.severity == "critical")]
+    if not items:
+        return (
+            f"OptiForge Control Tower ({workspace_id}): критических отклонений нет.",
+            0,
+        )
+
+    lines = [
+        f"🚨 OptiForge Control Tower ({workspace_id})",
+        f"Критичных: {resp.critical_count} | Предупреждений: {resp.warning_count}",
+        "",
+    ]
+    for a in items[:10]:
+        icon = "🔴" if a.severity == "critical" else "🟡" if a.severity == "warning" else "🔵"
+        lines.append(f"{icon} {a.title}")
+        lines.append(f"   {a.detail}")
+    return "\n".join(lines), len(items)
+
+
+def _post_json(url: str, payload: dict, timeout_sec: float = 5.0) -> None:
+    if not url.startswith(("https://", "http://")):
+        raise ValueError("URL должен начинаться с http:// или https://")
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
+        if resp.status >= 400:
+            raise RuntimeError(f"HTTP {resp.status}")
+
+
+def dispatch_alerts_notification(
+    resp: ControlTowerAlertsResponse,
+    *,
+    workspace_id: str = "default",
+    telegram_bot_token: str = "",
+    telegram_chat_id: str = "",
+    webhook_url: str = "",
+    only_critical: bool = False,
+) -> AlertDispatchResponse:
+    """Send Control Tower alert digest to Telegram Bot API and/or generic JSON webhook."""
+    digest, count = format_alerts_digest(
+        resp, workspace_id=workspace_id, only_critical=only_critical
+    )
+    tg_sent = False
+    wh_sent = False
+    errors: list[str] = []
+
+    if telegram_bot_token and telegram_chat_id:
+        tg_url = f"https://api.telegram.org/bot{telegram_bot_token.strip()}/sendMessage"
+        try:
+            _post_json(
+                tg_url,
+                {"chat_id": telegram_chat_id.strip(), "text": digest},
+            )
+            tg_sent = True
+        except Exception as exc:
+            errors.append(f"Telegram: {exc}")
+
+    if webhook_url:
+        try:
+            _post_json(
+                webhook_url.strip(),
+                {
+                    "source": "optiforge",
+                    "workspace_id": workspace_id,
+                    "critical_count": resp.critical_count,
+                    "warning_count": resp.warning_count,
+                    "text": digest,
+                    "alerts": [a.model_dump() for a in resp.alerts[:10]],
+                },
+            )
+            wh_sent = True
+        except Exception as exc:
+            errors.append(f"Webhook: {exc}")
+
+    return AlertDispatchResponse(
+        workspace_id=workspace_id,
+        alerts_included=count,
+        digest_preview=digest,
+        telegram_sent=tg_sent,
+        webhook_sent=wh_sent,
+        errors=errors,
     )

@@ -81,7 +81,13 @@ from app.io.spreadsheets import (
 )
 from app.olap.multicube import build_multicube_bundle
 from app.storage.repository import OptiForgeRepository
-from app.universal.alerts import ControlTowerAlertsResponse, build_control_tower_alerts
+from app.universal.alerts import (
+    AlertDispatchRequest,
+    AlertDispatchResponse,
+    ControlTowerAlertsResponse,
+    build_control_tower_alerts,
+    dispatch_alerts_notification,
+)
 from app.universal.board_pack import build_board_pack_html, build_board_pack_markdown
 from app.universal.cascade import (
     compare_universal_scenarios,
@@ -2322,6 +2328,27 @@ async def get_control_tower_alerts(request: Request) -> ControlTowerAlertsRespon
     """Return prioritized Control Tower business & operational exceptions across workspace."""
     _, repo, _, _ = _deps(request)
     return build_control_tower_alerts(repo, workspace_id=_workspace_id(request))
+
+
+@router.post("/alerts/dispatch")
+async def dispatch_control_tower_alerts_endpoint(
+    request: Request,
+    req: AlertDispatchRequest | None = None,
+) -> AlertDispatchResponse:
+    """Send Control Tower alerts digest to Telegram and/or configured Webhook."""
+    settings, repo, _, _ = _deps(request)
+    ws = _workspace_id(request)
+    alerts_resp = await asyncio.to_thread(build_control_tower_alerts, repo, workspace_id=ws)
+    cfg = req or AlertDispatchRequest()
+    return await asyncio.to_thread(
+        dispatch_alerts_notification,
+        alerts_resp,
+        workspace_id=ws,
+        telegram_bot_token=cfg.telegram_bot_token or settings.telegram_bot_token,
+        telegram_chat_id=cfg.telegram_chat_id or settings.telegram_chat_id,
+        webhook_url=cfg.webhook_url or settings.alert_webhook_url,
+        only_critical=cfg.only_critical,
+    )
 
 
 @router.get("/system/diagnostics")

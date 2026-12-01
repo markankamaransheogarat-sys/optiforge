@@ -57,6 +57,15 @@ class Settings:
     sso_default_role: str = field(
         default_factory=lambda: os.getenv("OPTIFORGE_SSO_ROLE", "analyst")
     )
+    telegram_bot_token: str = field(
+        default_factory=lambda: os.getenv("OPTIFORGE_TELEGRAM_BOT_TOKEN", "")
+    )
+    telegram_chat_id: str = field(
+        default_factory=lambda: os.getenv("OPTIFORGE_TELEGRAM_CHAT_ID", "")
+    )
+    alert_webhook_url: str = field(
+        default_factory=lambda: os.getenv("OPTIFORGE_ALERT_WEBHOOK_URL", "")
+    )
     cors_origins: tuple[str, ...] = field(
         default_factory=lambda: _parse_csv_list(
             os.getenv("OPTIFORGE_CORS_ORIGINS", "*"),
