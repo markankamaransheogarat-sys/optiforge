@@ -6,12 +6,15 @@ import random
 
 from app.domain.errors import ResourceNotFoundError
 from app.domain.models import (
+    BlackoutWindow,
     JobSpec,
     MachineSpec,
+    MaterialRequirement,
     MaterialSpec,
     ObjectiveWeights,
     ProblemDataset,
     SetupRule,
+    SupplierOffer,
 )
 
 
@@ -361,10 +364,353 @@ def _build_fmcg_stress(n_jobs: int = 150, n_machines: int = 6) -> ProblemDataset
     )
 
 
+def _build_cnc_metal() -> ProblemDataset:
+    """Металлообработка и ЧПУ: многошаговые DAG-маршруты (токарка -> фрезеровка -> термообработка)."""
+    machines = [
+        MachineSpec(
+            id="ЧПУ-ТОКАР-1",
+            name="Токарный центр ЧПУ №1",
+            speed_factor=1.15,
+            hourly_cost=9500.0,
+            overtime_threshold_min=480.0,
+            overtime_cost_per_hour=16500.0,
+            initial_family="СТАЛЬ_45",
+            blackout_windows=[
+                BlackoutWindow(start_min=240.0, end_min=270.0, reason="Смена пластин")
+            ],
+        ),
+        MachineSpec(
+            id="ЧПУ-ФРЕЗ-2",
+            name="5-осевой фрезерный центр №2",
+            speed_factor=1.0,
+            hourly_cost=12000.0,
+            overtime_threshold_min=480.0,
+            overtime_cost_per_hour=21000.0,
+            initial_family="АЛЮМИНИЙ",
+        ),
+        MachineSpec(
+            id="ТЕРМО-3",
+            name="Печь закалки и ОТК №3",
+            speed_factor=1.0,
+            hourly_cost=7200.0,
+            overtime_threshold_min=540.0,
+            overtime_cost_per_hour=12000.0,
+            initial_family="ТЕРМО",
+        ),
+    ]
+    setup_rules = [
+        SetupRule(
+            from_family="СТАЛЬ_45", to_family="НЕРЖАВЕЙКА", setup_min=45.0, setup_cost=8500.0
+        ),
+        SetupRule(
+            from_family="НЕРЖАВЕЙКА", to_family="СТАЛЬ_45", setup_min=30.0, setup_cost=5500.0
+        ),
+        SetupRule(from_family="АЛЮМИНИЙ", to_family="ТИТАН", setup_min=65.0, setup_cost=14000.0),
+        SetupRule(from_family="ТИТАН", to_family="АЛЮМИНИЙ", setup_min=40.0, setup_cost=7500.0),
+    ]
+    materials = [
+        MaterialSpec(
+            id="MAT-STEEL45",
+            name="Пруток Сталь 45 (кг)",
+            initial_stock=600.0,
+            holding_cost_per_unit_hr=2.5,
+        ),
+        MaterialSpec(
+            id="MAT-AL7075",
+            name="Плита Д16Т / 7075 (кг)",
+            initial_stock=350.0,
+            holding_cost_per_unit_hr=4.0,
+        ),
+    ]
+    suppliers = [
+        SupplierOffer(
+            id="SUP-METALL",
+            name="МеталлСервис (срочная поставка)",
+            material_id="MAT-STEEL45",
+            unit_price=180.0,
+            min_order_qty=100.0,
+            max_order_qty=1000.0,
+            lead_time_min=180.0,
+            fixed_delivery_cost=4500.0,
+        )
+    ]
+    jobs = [
+        JobSpec(
+            id="CNC-101-A",
+            sku="Вал приводной (Токарка)",
+            family="СТАЛЬ_45",
+            quantity=120.0,
+            base_duration_min=95.0,
+            release_min=0.0,
+            due_min=300.0,
+            priority_weight=18000.0,
+            allowed_machines=["ЧПУ-ТОКАР-1"],
+            materials=[MaterialRequirement(material_id="MAT-STEEL45", qty=180.0)],
+        ),
+        JobSpec(
+            id="CNC-101-B",
+            sku="Вал приводной (Закалка)",
+            family="ТЕРМО",
+            quantity=120.0,
+            base_duration_min=70.0,
+            release_min=0.0,
+            due_min=420.0,
+            priority_weight=22000.0,
+            allowed_machines=["ТЕРМО-3"],
+            predecessor_ids=["CNC-101-A"],
+        ),
+        JobSpec(
+            id="CNC-102-A",
+            sku="Корпус редуктора (Фрезеровка)",
+            family="АЛЮМИНИЙ",
+            quantity=40.0,
+            base_duration_min=130.0,
+            release_min=0.0,
+            due_min=360.0,
+            priority_weight=25000.0,
+            allowed_machines=["ЧПУ-ФРЕЗ-2"],
+            materials=[MaterialRequirement(material_id="MAT-AL7075", qty=140.0)],
+        ),
+        JobSpec(
+            id="CNC-103",
+            sku="Фланец напорный (Нержавейка)",
+            family="НЕРЖАВЕЙКА",
+            quantity=80.0,
+            base_duration_min=110.0,
+            release_min=30.0,
+            due_min=460.0,
+            priority_weight=16000.0,
+            allowed_machines=["ЧПУ-ТОКАР-1"],
+        ),
+        JobSpec(
+            id="CNC-104",
+            sku="Кронштейн силовой (Титан)",
+            family="ТИТАН",
+            quantity=25.0,
+            base_duration_min=140.0,
+            release_min=45.0,
+            due_min=520.0,
+            priority_weight=32000.0,
+            allowed_machines=["ЧПУ-ФРЕЗ-2"],
+        ),
+        JobSpec(
+            id="CNC-105",
+            sku="Шестерня коническая (Закалка)",
+            family="ТЕРМО",
+            quantity=90.0,
+            base_duration_min=85.0,
+            release_min=60.0,
+            due_min=490.0,
+            priority_weight=19000.0,
+            allowed_machines=["ТЕРМО-3"],
+        ),
+    ]
+    return ProblemDataset(
+        id="preset-cnc-metal",
+        name="Металлообработка и ЧПУ (DAG + Инструмент)",
+        description="Токарный и фрезерный центры ЧПУ + печь закалки, технологические маршруты предшествования и переналадки оснастки.",
+        machines=machines,
+        jobs=jobs,
+        setup_rules=setup_rules,
+        materials=materials,
+        suppliers=suppliers,
+        weights=ObjectiveWeights(makespan_per_hour=2500.0),
+    )
+
+
+def _build_apparel_sewing() -> ProblemDataset:
+    """Швейное и сборочное производство: раскрой, потоки пошива, смена цвета ниток и упаковка."""
+    machines = [
+        MachineSpec(
+            id="РАСКРОЙ-1",
+            name="Автоматический раскройный комплекс",
+            speed_factor=1.2,
+            hourly_cost=6500.0,
+            overtime_threshold_min=480.0,
+            overtime_cost_per_hour=11000.0,
+            initial_family="ЧЕРНЫЙ",
+        ),
+        MachineSpec(
+            id="ПОТОК-А",
+            name="Швейный поток А (трикотаж)",
+            speed_factor=1.0,
+            hourly_cost=8200.0,
+            overtime_threshold_min=480.0,
+            overtime_cost_per_hour=14000.0,
+            initial_family="ЧЕРНЫЙ",
+        ),
+        MachineSpec(
+            id="ПОТОК-Б",
+            name="Швейный поток Б (верхняя одежда)",
+            speed_factor=0.95,
+            hourly_cost=7800.0,
+            overtime_threshold_min=480.0,
+            overtime_cost_per_hour=13500.0,
+            initial_family="БЕЛЫЙ",
+        ),
+    ]
+    setup_rules = [
+        SetupRule(from_family="ЧЕРНЫЙ", to_family="БЕЛЫЙ", setup_min=35.0, setup_cost=4200.0),
+        SetupRule(from_family="БЕЛЫЙ", to_family="ЧЕРНЫЙ", setup_min=20.0, setup_cost=2400.0),
+        SetupRule(from_family="ЧЕРНЫЙ", to_family="ХАКИ", setup_min=15.0, setup_cost=1800.0),
+        SetupRule(from_family="БЕЛЫЙ", to_family="ХАКИ", setup_min=25.0, setup_cost=3000.0),
+    ]
+    jobs = [
+        JobSpec(
+            id="SEW-01-CUT",
+            sku="Худи оверсайз (Раскрой)",
+            family="ЧЕРНЫЙ",
+            quantity=300.0,
+            base_duration_min=75.0,
+            release_min=0.0,
+            due_min=240.0,
+            priority_weight=14000.0,
+            allowed_machines=["РАСКРОЙ-1"],
+        ),
+        JobSpec(
+            id="SEW-01-RUN",
+            sku="Худи оверсайз (Пошив)",
+            family="ЧЕРНЫЙ",
+            quantity=300.0,
+            base_duration_min=150.0,
+            release_min=0.0,
+            due_min=420.0,
+            priority_weight=21000.0,
+            allowed_machines=["ПОТОК-А", "ПОТОК-Б"],
+            predecessor_ids=["SEW-01-CUT"],
+        ),
+        JobSpec(
+            id="SEW-02-CUT",
+            sku="Футболка базовая (Раскрой)",
+            family="БЕЛЫЙ",
+            quantity=500.0,
+            base_duration_min=65.0,
+            release_min=0.0,
+            due_min=260.0,
+            priority_weight=12000.0,
+            allowed_machines=["РАСКРОЙ-1"],
+        ),
+        JobSpec(
+            id="SEW-02-RUN",
+            sku="Футболка базовая (Пошив)",
+            family="БЕЛЫЙ",
+            quantity=500.0,
+            base_duration_min=135.0,
+            release_min=0.0,
+            due_min=450.0,
+            priority_weight=18000.0,
+            allowed_machines=["ПОТОК-А", "ПОТОК-Б"],
+            predecessor_ids=["SEW-02-CUT"],
+        ),
+        JobSpec(
+            id="SEW-03",
+            sku="Куртка парка (Срочный ритейл)",
+            family="ХАКИ",
+            quantity=180.0,
+            base_duration_min=160.0,
+            release_min=20.0,
+            due_min=400.0,
+            priority_weight=28000.0,
+            allowed_machines=["ПОТОК-Б"],
+        ),
+    ]
+    return ProblemDataset(
+        id="preset-apparel-sewing",
+        name="Швейный цех и сборка (Раскрой -> Пошив)",
+        description="Синхронизация раскройного участка и швейных потоков с переналадками по цветам нитей и лекалам.",
+        machines=machines,
+        jobs=jobs,
+        setup_rules=setup_rules,
+        weights=ObjectiveWeights(makespan_per_hour=1800.0),
+    )
+
+
+def _build_ecom_fulfillment() -> ProblemDataset:
+    """Фулфилмент / Селлеры маркетплейсов: фасовка, маркировка «Честный ЗНАК», отгрузка в слот."""
+    machines = [
+        MachineSpec(
+            id="ФАСОВКА-1",
+            name="Линия фасовки и термоусадки №1",
+            speed_factor=1.1,
+            hourly_cost=5500.0,
+            overtime_threshold_min=480.0,
+            overtime_cost_per_hour=9500.0,
+            initial_family="WB_BOX",
+        ),
+        MachineSpec(
+            id="СТИКЕР-2",
+            name="Линия маркировки и Честный ЗНАК №2",
+            speed_factor=1.25,
+            hourly_cost=4800.0,
+            overtime_threshold_min=480.0,
+            overtime_cost_per_hour=8500.0,
+            initial_family="OZON_PALLET",
+        ),
+    ]
+    setup_rules = [
+        SetupRule(from_family="WB_BOX", to_family="OZON_PALLET", setup_min=25.0, setup_cost=2800.0),
+        SetupRule(from_family="OZON_PALLET", to_family="WB_BOX", setup_min=20.0, setup_cost=2200.0),
+    ]
+    jobs = [
+        JobSpec(
+            id="MP-WB-01",
+            sku="Поставка WB Коледино (Короба)",
+            family="WB_BOX",
+            quantity=1200.0,
+            base_duration_min=110.0,
+            release_min=0.0,
+            due_min=210.0,
+            priority_weight=24000.0,
+        ),
+        JobSpec(
+            id="MP-OZ-02",
+            sku="Поставка Ozon Хоругвино (Паллеты)",
+            family="OZON_PALLET",
+            quantity=900.0,
+            base_duration_min=95.0,
+            release_min=0.0,
+            due_min=240.0,
+            priority_weight=22000.0,
+        ),
+        JobSpec(
+            id="MP-WB-03",
+            sku="Поставка WB Казань (Маркировка)",
+            family="WB_BOX",
+            quantity=1500.0,
+            base_duration_min=125.0,
+            release_min=30.0,
+            due_min=360.0,
+            priority_weight=19000.0,
+        ),
+        JobSpec(
+            id="MP-OZ-04",
+            sku="Поставка Ozon СПб (Термоусадка)",
+            family="OZON_PALLET",
+            quantity=750.0,
+            base_duration_min=85.0,
+            release_min=60.0,
+            due_min=390.0,
+            priority_weight=17500.0,
+        ),
+    ]
+    return ProblemDataset(
+        id="preset-ecom-fulfillment",
+        name="Селлеры и Фулфилмент (WB / Ozon слоты)",
+        description="Сборка, маркировка и отгрузка партий под жёсткие временные слоты складов маркетплейсов.",
+        machines=machines,
+        jobs=jobs,
+        setup_rules=setup_rules,
+        weights=ObjectiveWeights(makespan_per_hour=1500.0),
+    )
+
+
 _PRESETS: dict[str, ProblemDataset] = {
     "preset-dairy-plant": _build_dairy_plant(),
     "preset-pharma-cleanroom": _build_pharma_cleanroom(),
     "preset-fmcg-bottling": _build_fmcg_stress(),
+    "preset-cnc-metal": _build_cnc_metal(),
+    "preset-apparel-sewing": _build_apparel_sewing(),
+    "preset-ecom-fulfillment": _build_ecom_fulfillment(),
 }
 
 
