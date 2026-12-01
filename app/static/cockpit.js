@@ -266,6 +266,12 @@
     if (!username || !password) {
       return toast("Введите логин и пароль", "err");
     }
+    if (username.length < 2) {
+      return toast("Логин должен быть не короче 2 символов", "err");
+    }
+    if (password.length < 4) {
+      return toast("Пароль должен быть не короче 4 символов", "err");
+    }
     const body = { username, password };
     if (includeRole) body.role = byId("auth-role-select").value;
     try {

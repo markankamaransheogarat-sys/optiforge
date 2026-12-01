@@ -248,7 +248,16 @@ async function apiFetch(url, options = {}) {
     let errText = `HTTP ${res.status}`;
     try {
       const data = await res.json();
-      errText = data.message || data.detail || errText;
+      if (Array.isArray(data.detail)) {
+        errText = data.detail
+          .map((d) => {
+            const field = Array.isArray(d.loc) ? d.loc[d.loc.length - 1] : "";
+            return field ? `${field}: ${d.msg}` : d.msg;
+          })
+          .join("; ");
+      } else {
+        errText = data.message || data.detail || errText;
+      }
     } catch {
       /* ignore */
     }
